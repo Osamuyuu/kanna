@@ -33,7 +33,7 @@ namespace geo
     constexpr float kCaptionTop = 436.0f, kCaptionHeight = 18.0f;
 
     constexpr float kMeterX = 744.0f, kMeterY = 84.0f, kMeterW = 252.0f, kMeterH = 140.0f;   // needle meter window
-    constexpr float kPivotX = 870.0f, kPivotY = 236.0f, kNeedleLength = 124.0f;
+    constexpr float kPivotX = 870.0f, kPivotY = 236.0f, kNeedleLength = 124.0f, kPivotCover = 30.0f;
     constexpr float kArcRadius = 118.0f, kDbNumberRadius = 138.0f, kPctArcRadius = 100.0f, kPctNumberRadius = 80.0f;
     constexpr float kNeedleMinDeg = -48.0f, kNeedleMaxDeg = 48.0f;
     constexpr float kMeterMinDb = -60.0f, kMeterMaxDb = -20.0f, kMeterHotDb = -26.0f;

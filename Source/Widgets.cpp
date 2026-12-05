@@ -368,7 +368,7 @@ void NeedleMeter::paint (juce::Graphics& g)
     // the pivot is below the window: this component covers the meter's face
     const juce::Point<float> pivot { geo::kPivotX - (float) getX(), geo::kPivotY - (float) getY() };
     const float a = rad (getAngleDeg());
-    const auto tip = polar (pivot, geo::kNeedleLength, a), root = polar (pivot, 8.0f, a);
+    const auto tip = polar (pivot, geo::kNeedleLength, a), root = polar (pivot, geo::kPivotCover - 2.0f, a);
     g.setColour (juce::Colours::black.withAlpha (0.18f));
     g.drawLine (root.x + 2.0f, root.y + 2.5f, tip.x + 2.0f, tip.y + 2.5f, 2.0f);
     g.setColour (p.needle);

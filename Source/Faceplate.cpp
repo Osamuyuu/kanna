@@ -374,7 +374,11 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
         }
         print (g, "dB", { face.getX() + 6.0f, face.getY() + 3.0f, 28.0f, 18.0f }, uiFont (15.0f), J::centredLeft, p.meterInk);
         print (g, "%", Rect (20.0f, 18.0f).withCentre (polar (pivot, 92.0f, rad (-66.0f))), uiFont (15.0f), J::centred, p.meterInk);
-        print (g, "HARMONICS", { geo::kPivotX - 55.0f, 199.0f, 110.0f, 18.0f }, uiFont (15.0f, true), J::centred, p.meterInk);
+        // the name sits in the corner the needle never rests in
+        print (g, "HARMONICS", { face.getRight() - 106.0f, 200.0f, 100.0f, 18.0f }, uiFont (15.0f, true), J::centredRight, p.meterInk);
+        // cover over the needle's pivot
+        g.setColour (juce::Colour (p.light ? 0xff3a2a30 : 0xff15171b));
+        g.fillEllipse (pivot.x - geo::kPivotCover, pivot.y - geo::kPivotCover, geo::kPivotCover * 2.0f, geo::kPivotCover * 2.0f);
         g.restoreState();
     }
 
