@@ -1,0 +1,109 @@
+# Kanna — cut-only EQ that gives back harmonics for what it cuts (VST3 / AU)
+
+![Kanna](docs/screenshot.png)
+![Kanna, Dark theme](docs/screenshot_dark.png)
+
+**Kanna** (鉋, a Japanese hand plane: it takes off a thin shaving and leaves the surface smooth) is a
+three-band EQ that only cuts. Each band takes what it removed and turns it into a little 2nd and 3rd
+harmonic that is added back after the EQ, so a cut thins the sound less than the same curve alone.
+No cut, no harmonics; the deeper the cut, the more of them. The harmonics and the panel take after
+vintage passive tube program equalizers; Kanna is not a copy of any of them.
+
+- Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
+- Built with [JUCE](https://juce.com) 9 · no latency · mono and stereo · 32- and 64-bit processing
+
+## 다운로드 / Download
+
+**macOS** — 터미널(Terminal)에 아래 한 줄을 붙여 넣고 Enter → DAW 재시작. 관리자 암호 필요 없음, 보안 경고 안 뜸.
+
+```
+curl -fsSL https://raw.githubusercontent.com/Osamuyuu/kanna/main/install-mac.sh | bash
+```
+
+The macOS build is not notarized. Files downloaded by a browser get macOS's quarantine flag and Gatekeeper
+blocks them; files downloaded with `curl` are not quarantined, so the one-liner above installs without that
+warning. If you install from the zip instead: System Settings → Privacy & Security → *Open Anyway* after the
+first blocked attempt.
+
+**Windows** — [Releases](../../releases)에서 `Kanna-windows.zip` → 압축 해제 → `설치.bat` 더블클릭 → 관리자 승인 → DAW 재시작
+(`C:\Program Files\Common Files\VST3`).
+
+## 기능 / Features
+
+| | |
+|---|---|
+| LOW | 60 Hz (shelf) / 250 Hz / 400 Hz (bell), cut 0–12 dB |
+| MID | 500 Hz / 700 Hz / 1.2 kHz (bell), cut 0–12 dB |
+| HIGH | 5 kHz / 10 kHz (shelf), cut 0–12 dB |
+| CUT knobs | 0 dB at 7 o'clock, 4 dB at 12 o'clock, 12 dB fully clockwise; the scale is engraved in dB |
+| HARMONICS | amount of the added harmonics, 0–200 % (100 % = as designed, 0 % = the cut alone) |
+| OUTPUT | −12 … +12 dB (there is no automatic make-up gain) |
+| IN | lever down = bypass (the host's bypass) |
+| Meter, lamps | needle: added harmonics relative to the output (−60 … −20 dB, 0.1 … 10 %); a lamp per band glows with the harmonics that band adds |
+| Undo / Redo | every click, typed value and run of wheel steps is one step, undoable the moment it ends |
+| Hint bar | a line of help (Korean) for whatever the mouse is over |
+| Themes, size | Sakura (the default) or Dark, UI scale 75 / 100 / 125 / 150 / 200 %, from the gear button; remembered per computer |
+
+Knobs: drag, mouse wheel, double-click = default, Ctrl-drag (Cmd on a Mac) = fine. The number under a knob:
+double-click to type. Frequency selectors: click a number, click the knob for the next position
+(Shift = previous), drag or wheel.
+
+## How it works
+
+1. **EQ.** LOW → MID → HIGH in series at the host's sample rate, in double precision, minimum phase.
+   Bells: Q 0.7, the dial reads the cut at the centre. Shelves: first order, the dial reads the cut far
+   from the corner; at the named frequency half of it (in dB) is in effect. The shelves are matched to the
+   analogue curve at the Nyquist frequency, so 10 kHz at 44.1 kHz is not squashed.
+2. **What was removed.** For each band, input minus output: exactly the part the cut took away.
+   At 0 dB this is nothing, so there is nothing to make harmonics from.
+3. **LOW and MID** take one octave of the removed part around the band's frequency and make its 2nd and
+   3rd harmonic. **HIGH** is different: the harmonics of what a 5 k / 10 k shelf removes are above
+   hearing, so it takes the octave just below the corner instead, makes its 2nd harmonic (which lands
+   where the shelf cut), and as much of it as was removed.
+4. **Waveshaper.** The material is divided by its own envelope, so the ratio does not depend on the level:
+   a steady tone gets a 2nd harmonic of 6 % (LOW, MID) or 4 % (HIGH) and a 3rd of 2 % (LOW) or 1.5 % (MID)
+   of the removed part. Two high-passes after the shaper remove DC and difference tones. It runs at
+   twice the sample rate below 88.2 kHz.
+5. The harmonics are added after the EQ (they are not cut again), times HARMONICS, then OUTPUT.
+
+Harmonics of a tone at the band's centre, relative to the tone going in (HARMONICS at 100 %):
+
+| cut | LOW 250 / 400: 2nd, 3rd | MID: 2nd, 3rd |
+|---|---|---|
+| 0 dB | none | none |
+| 1 dB | −43.7 dB, −53.3 dB | −43.7 dB, −55.7 dB |
+| 3 dB | −35.1 dB, −44.7 dB | −35.1 dB, −47.2 dB |
+| 6 dB | −30.5 dB, −40.0 dB | −30.5 dB, −42.5 dB |
+| 12 dB | −26.9 dB, −36.5 dB | −26.9 dB, −39.0 dB |
+
+With nothing cut, Output at 0 dB and the lever up, the output is the input bit for bit.
+
+Things to know: the ratio is the same at any level (down to −80 dBFS of removed signal), unlike hardware
+whose distortion grows with level. Two notes also make a sum tone, and two notes far outside the band's
+octave leave a difference tone (measured: 400 + 1300 Hz through MID 700 at 6 dB gives a sum tone 34 dB and a
+difference tone 42 dB under each note). The harmonics pass through the oversampling filters and are not
+delay compensated; the EQ itself has no delay.
+
+`tests/check_kanna.py` measures the built plug-in in a host (`KannaHost`): no cut = bit-exact, latency,
+every curve against its analogue prototype, harmonic amounts against the cut (and against a Python model
+of the signal path), level independence, aliasing, difference tones, hiss, switching frequency and bypass
+without clicks, automation without zipper noise, 32 / 64 bit, block sizes, silence / DC / NaN input, state,
+stereo. CI runs it on macOS (VST3 and AU) and on Windows (VST3), plus `auval` and the UI test (`KannaUiShot`).
+
+## Build
+
+Requirements: CMake ≥ 3.22, a C++17 compiler (Visual Studio 2019+ / Xcode 12.4+). JUCE 9.0.6 is fetched
+automatically (or put a JUCE checkout in `./JUCE`, or pass `-DKANNA_JUCE_DIR=/path/to/JUCE`).
+
+```
+cmake -S . -B build                    # macOS: add -G Xcode
+cmake --build build --config Release
+```
+
+Artefacts: `build/Kanna_artefacts/Release/VST3/Kanna.vst3` (and `AU/Kanna.component` on macOS).
+
+## License
+
+AGPL-3.0 (see [LICENSE](LICENSE)). Kanna uses the JUCE framework under its AGPLv3 option; if you
+distribute a closed-source build you need a commercial JUCE licence instead.
+VST is a registered trademark of Steinberg Media Technologies GmbH.

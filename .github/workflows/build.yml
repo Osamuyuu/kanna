@@ -1,0 +1,150 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # publish release assets on version tags
+
+jobs:
+  mac:
+    # Intel runner (the arm64 pool is capacity-constrained). The build is universal (arm64 + x86_64);
+    # the tests run the x86_64 slice.
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the name check reads every commit message
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Python packages (measurements)
+        run: python -m pip install numpy scipy soundfile
+
+      - name: Configure (universal arm64 + x86_64)
+        run: cmake -S . -B build -G Xcode
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Install plug-ins for the tests
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components ~/Library/Audio/Plug-Ins/VST3
+          cp -R build/Kanna_artefacts/Release/AU/Kanna.component ~/Library/Audio/Plug-Ins/Components/
+          cp -R build/Kanna_artefacts/Release/VST3/Kanna.vst3 ~/Library/Audio/Plug-Ins/VST3/
+          killall -9 AudioComponentRegistrar || true
+          sleep 2
+          lipo -info build/Kanna_artefacts/Release/VST3/Kanna.vst3/Contents/MacOS/Kanna
+
+      - name: Apple Audio Unit validation (auval)
+        run: auval -v aufx Knn1 Rply
+
+      - name: Measurements, VST3 (curves, harmonics against the cut, aliasing, switching, bypass, state ...)
+        run: python tests/check_kanna.py build/KannaHost_artefacts/Release/KannaHost build/Kanna_artefacts/Release/VST3/Kanna.vst3 work_vst3
+
+      - name: Measurements, AU
+        run: python tests/check_kanna.py build/KannaHost_artefacts/Release/KannaHost ~/Library/Audio/Plug-Ins/Components/Kanna.component work_au
+
+      - name: UI snapshot and interaction test
+        run: build/KannaUiShot_artefacts/Release/KannaUiShot ui_mac
+
+      - name: UI test again with a 5 ms settle (nothing may depend on timers having fired)
+        run: build/KannaUiShot_artefacts/Release/KannaUiShot ui_mac_fast 5
+
+      - name: Name check (files and commit messages)
+        shell: bash
+        run: bash tests/name_check.sh
+
+      - name: Package
+        run: |
+          mkdir -p dist/Kanna-mac
+          cp -R build/Kanna_artefacts/Release/VST3/Kanna.vst3 build/Kanna_artefacts/Release/AU/Kanna.component dist/Kanna-mac/
+          codesign --force --deep --sign - dist/Kanna-mac/Kanna.vst3
+          codesign --force --deep --sign - dist/Kanna-mac/Kanna.component
+          cp packaging/mac/install.command packaging/mac/uninstall.command packaging/mac/*.txt dist/Kanna-mac/
+          chmod +x dist/Kanna-mac/*.command
+          cd dist && ditto -c -k --sequesterRsrc --keepParent Kanna-mac Kanna-mac.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kanna-mac
+          path: dist/Kanna-mac.zip
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-mac
+          path: ui_mac_*.png
+          if-no-files-found: ignore
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Kanna-mac.zip
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Python packages (measurements)
+        run: python -m pip install numpy scipy soundfile
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Measurements, VST3
+        run: python tests/check_kanna.py build/KannaHost_artefacts/Release/KannaHost.exe build/Kanna_artefacts/Release/VST3/Kanna.vst3 work_vst3
+
+      - name: UI snapshot and interaction test
+        run: build/KannaUiShot_artefacts/Release/KannaUiShot.exe ui_win
+
+      - name: UI test again with a 5 ms settle (nothing may depend on timers having fired)
+        run: build/KannaUiShot_artefacts/Release/KannaUiShot.exe ui_win_fast 5
+
+      - name: Name check (files and commit messages)
+        shell: bash
+        run: bash tests/name_check.sh
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Kanna-windows | Out-Null
+          Copy-Item -Recurse build/Kanna_artefacts/Release/VST3/Kanna.vst3 dist/Kanna-windows/
+          Copy-Item packaging/windows/* dist/Kanna-windows/
+          Compress-Archive -Path dist/Kanna-windows -DestinationPath dist/Kanna-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kanna-windows
+          path: dist/Kanna-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-windows
+          path: ui_win_*.png
+          if-no-files-found: ignore
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Kanna-windows.zip
