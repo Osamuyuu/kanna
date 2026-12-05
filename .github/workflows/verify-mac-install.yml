@@ -2,18 +2,21 @@ name: verify-mac-install
 
 # Runs the documented one-line macOS install on a clean Mac and checks the result:
 # plug-ins in place, no quarantine flag (so Gatekeeper will not block them), signatures valid, auval passes.
+# It is called by the build workflow once a version tag's zips are on the release. (A "release published"
+# trigger would not do: a release made by a workflow's own token starts no other workflow, and one made by
+# hand would start this before the Mac zip is there.)
 on:
   push:
     branches: [ main ]
     paths: [ 'install-mac.sh', '.github/workflows/verify-mac-install.yml' ]
-  release:
-    types: [ published ]
+  workflow_call:
   workflow_dispatch:
 
 jobs:
   install:
     # skipped for the very first push of the repository (there is no release to install yet)
-    if: github.event_name != 'push' || github.event.before != '0000000000000000000000000000000000000000'
+    # (a tag push also has no "before", and that is the run that matters: it comes from the build workflow)
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') || github.event.before != '0000000000000000000000000000000000000000'
     runs-on: macos-15-intel
     timeout-minutes: 20
     steps:

@@ -116,6 +116,12 @@ ValueBox::ValueBox (juce::AudioProcessorValueTreeState& state, const juce::Strin
     setEditable (false, true, false);
     onTextChange = [this]
     {
+        // something without a digit in it (an emptied box, a slip of the keyboard) is not a value: nothing changes
+        if (! getText().containsAnyOf ("0123456789"))
+        {
+            refresh();
+            return;
+        }
         if (hooks.begin) hooks.begin();
         attachment.setValueAsCompleteGesture (param->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, param->getValueForText (getText()))));
         if (hooks.end) hooks.end();
@@ -238,7 +244,9 @@ void StepSelector::mouseDrag (const juce::MouseEvent& e)
 
 void StepSelector::mouseUp (const juce::MouseEvent& e)
 {
-    if (moved || e.getNumberOfClicks() > 1 || ! getLocalBounds().toFloat().contains (e.position))
+    // every click counts, also the second of two quick ones (which JUCE calls a double-click): clicking the
+    // knob quickly steps on each time, and a number clicked twice is still that number
+    if (moved || ! getLocalBounds().toFloat().contains (e.position))
         return;
     for (int i = 0; i < numPositions; ++i)
         if (juce::Rectangle<float> (44.0f, 22.0f).withCentre (numberCentre (i)).contains (e.position))
@@ -250,16 +258,46 @@ void StepSelector::mouseUp (const juce::MouseEvent& e)
         setIndex ((index + (e.mods.isShiftDown() ? numPositions - 1 : 1)) % numPositions);
 }
 
-void StepSelector::mouseDoubleClick (const juce::MouseEvent&)
-{
-    setIndex (juce::roundToInt (defaultValue (param)));
-}
-
-void StepSelector::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+// A wheel notch is one position. A trackpad (or a wheel that reports fractions of a notch) sends one swipe as
+// a run of small steps and goes on coasting after the fingers have lifted: there one swipe is one position,
+// taken once the swipe has gone far enough, and the coasting is ignored.
+void StepSelector::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
     if (w.deltaY == 0.0f)
         return;
-    const int wanted = juce::jlimit (0, numPositions - 1, index + ((w.deltaY > 0.0f) != w.isReversed ? 1 : -1));
+    const float delta = w.isReversed ? -w.deltaY : w.deltaY;
+
+    // a pause, or fingers back on the trackpad while it still coasts, starts a new run of wheel steps
+    const auto now = e.eventTime.toMilliseconds();
+    if (std::abs (now - wheelLastMs) > kSwipeGapMs || (swipeCoasting && ! w.isInertial))
+    {
+        swipeSum = 0.0f;
+        swipeDone = inSwipe = false;
+    }
+    wheelLastMs = now;
+    swipeCoasting = w.isInertial;
+
+   #if JUCE_MAC
+    const bool notch = ! w.isSmooth;            // a mouse wheel (its steps are small here too, but not "smooth")
+   #else
+    // JUCE on Windows reports one notch as 0.234 (juce_Windowing_windows.cpp). Smaller steps are fractions of a
+    // notch (a touchpad or a fine wheel) and are taken as a swipe; once a run has had one, bigger steps in that
+    // run count with the swipe too
+    const bool notch = ! w.isSmooth && std::abs (w.deltaY) >= kNotchDelta && ! inSwipe;
+   #endif
+    int direction = delta > 0.0f ? 1 : -1;
+    if (! notch)
+    {
+        inSwipe = true;
+        if (w.isInertial || swipeDone)
+            return;
+        swipeSum += delta;
+        if (std::abs (swipeSum) < (w.isSmooth ? kSwipeSmooth : kSwipeCoarse))
+            return;
+        direction = swipeSum > 0.0f ? 1 : -1;
+        swipeDone = true;
+    }
+    const int wanted = juce::jlimit (0, numPositions - 1, index + direction);
     if (wanted == index)
         return;
     if (hooks.wheel) hooks.wheel (this);

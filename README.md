@@ -6,7 +6,8 @@
 **Kanna** (鉋, a Japanese hand plane: it takes off a thin shaving and leaves the surface smooth) is a
 three-band EQ that only cuts. Each band takes what it removed and turns it into a little 2nd and 3rd
 harmonic that is added back after the EQ, so a cut thins the sound less than the same curve alone.
-No cut, no harmonics; the deeper the cut, the more of them. The harmonics and the panel take after
+No cut, no harmonics; the deeper the cut, the more of them (HIGH only up to what the octave below its
+corner holds, see *Things to know*). The harmonics and the panel take after
 vintage passive tube program equalizers; Kanna is not a copy of any of them.
 
 - Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
@@ -14,16 +15,21 @@ vintage passive tube program equalizers; Kanna is not a copy of any of them.
 
 ## 다운로드 / Download
 
-**macOS** — 터미널(Terminal)에 아래 한 줄을 붙여 넣고 Enter → DAW 재시작. 관리자 암호 필요 없음, 보안 경고 안 뜸.
+**macOS** — 터미널(Terminal)에 아래 한 줄을 붙여 넣고 Enter → DAW 재시작. 관리자 암호 필요 없음.
 
 ```
 curl -fsSL https://raw.githubusercontent.com/Osamuyuu/kanna/main/install-mac.sh | bash
 ```
 
-The macOS build is not notarized. Files downloaded by a browser get macOS's quarantine flag and Gatekeeper
-blocks them; files downloaded with `curl` are not quarantined, so the one-liner above installs without that
-warning. If you install from the zip instead: System Settings → Privacy & Security → *Open Anyway* after the
-first blocked attempt.
+The one-liner (`install-mac.sh`) downloads `Kanna-mac.zip` from the latest release with `curl`, copies both
+plug-ins into `~/Library/Audio/Plug-Ins` (replacing an earlier copy) and removes macOS's quarantine flag from
+them; `install.command` in the zip copies and removes the flag the same way. The build is not notarized: if
+macOS refuses to open a copy put in place some other way, allow it in System Settings → Privacy & Security →
+*Open Anyway*.
+
+The macOS build is made and tested on GitHub's Mac runners only (see the end of *How it works*): the
+workflow attaches `Kanna-mac.zip` to a release only after the build, `auval`, the measurements and the UI
+test have passed there, and then runs the one-liner above on a clean Mac and checks what it installed.
 
 **Windows** — [Releases](../../releases)에서 `Kanna-windows.zip` → 압축 해제 → `설치.bat` 더블클릭 → 관리자 승인 → DAW 재시작
 (`C:\Program Files\Common Files\VST3`).
@@ -45,8 +51,9 @@ first blocked attempt.
 | Themes, size | Sakura (the default) or Dark, UI scale 75 / 100 / 125 / 150 / 200 %, from the gear button; remembered per computer |
 
 Knobs: drag, mouse wheel, double-click = default, Ctrl-drag (Cmd on a Mac) = fine. The number under a knob:
-double-click to type. Frequency selectors: click a number, click the knob for the next position
-(Shift = previous), drag or wheel.
+double-click to type (Enter = apply, Esc = cancel; something that is not a number changes nothing).
+Frequency selectors: click a number, click the knob for the next position (Shift = previous; every click
+counts, however quick), drag, or wheel (one position per notch, or per swipe on a trackpad).
 
 ## How it works
 
@@ -81,14 +88,23 @@ With nothing cut, Output at 0 dB and the lever up, the output is the input bit f
 Things to know: the ratio is the same at any level (down to −80 dBFS of removed signal), unlike hardware
 whose distortion grows with level. Two notes also make a sum tone, and two notes far outside the band's
 octave leave a difference tone (measured: 400 + 1300 Hz through MID 700 at 6 dB gives a sum tone 34 dB and a
-difference tone 42 dB under each note). The harmonics pass through the oversampling filters and are not
-delay compensated; the EQ itself has no delay.
+difference tone 42 dB under each note). HIGH adds the smaller of two things, what the shelf removed and what
+the octave below its corner holds, so on broadband material its harmonics stop growing once more is removed
+than that octave holds (pink noise, harmonics relative to the input at 1 / 3 / 6 / 9 / 12 dB of cut: 5 k
+−59.5 / −50.7 / −46.9 / −46.7 / −46.7 dB, 10 k −63.3 / −54.3 / −49.1 / −47.3 / −47.0 dB). And because a
+first-order shelf already takes a little off well below its corner, a tone in that octave gets a 2nd
+harmonic even with nothing above it (5 kHz alone through HIGH 10 k at 12 dB: the tone drops 2.6 dB and
+10 kHz appears 34 dB under it). Both are measured by M8b in `tests/check_kanna.py`. The harmonics pass
+through the oversampling filters and are not delay compensated; the EQ itself has no delay.
 
 `tests/check_kanna.py` measures the built plug-in in a host (`KannaHost`): no cut = bit-exact, latency,
 every curve against its analogue prototype, harmonic amounts against the cut (and against a Python model
 of the signal path), level independence, aliasing, difference tones, hiss, switching frequency and bypass
 without clicks, automation without zipper noise, 32 / 64 bit, block sizes, silence / DC / NaN input, state,
 stereo. CI runs it on macOS (VST3 and AU) and on Windows (VST3), plus `auval` and the UI test (`KannaUiShot`).
+Through the Audio Unit the 64-bit renders are left out (JUCE's Audio Unit hosting, which `KannaHost` uses, has
+no 64-bit processing) and the parameter names are compared in any order (an Audio Unit lists its parameters
+in an order of its own).
 
 ## Build
 

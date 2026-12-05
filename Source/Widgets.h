@@ -58,7 +58,8 @@ private:
 };
 
 /** Frequency selector: a pointer knob with two or three stops. Click a number = that position, click the
-    knob = next (Shift = previous), drag up / down or wheel = one position per 24 px / notch, double-click = default. */
+    knob = next (Shift = previous; every click counts, however quick), drag up / down = one position per 24 px,
+    wheel = one position per notch or per trackpad swipe. */
 class StepSelector : public juce::Component
 {
 public:
@@ -68,7 +69,6 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
-    void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
     void tick (float dtSeconds);
@@ -81,6 +81,9 @@ public:
     juce::Point<float> numberCentre (int position) const;
 
     static constexpr float kDragPixelsPerStep = 24.0f;
+    static constexpr float kNotchDelta = 0.2f;         // Windows: a wheel step this big is a whole notch (JUCE: 0.234), smaller ones are fractions
+    static constexpr float kSwipeSmooth = 0.04f, kSwipeCoarse = 0.2f;   // how far a swipe goes before it counts
+    static constexpr int kSwipeGapMs = 250;            // a pause this long ends a run of wheel steps
 
 private:
     void setIndex (int newIndex);
@@ -91,6 +94,9 @@ private:
     int band = 0, numPositions = 3, index = 0, downIndex = 0;
     float shownDeg = 0.0f, speedDegPerS = 0.0f;
     bool animate = true, moved = false;
+    float swipeSum = 0.0f;                             // trackpad: what the swipe under way has added up to
+    juce::int64 wheelLastMs = 0;
+    bool swipeDone = false, swipeCoasting = false, inSwipe = false;
     juce::ParameterAttachment attachment;
 };
 

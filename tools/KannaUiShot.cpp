@@ -71,6 +71,48 @@ static void collectLabels (Component& c, Array<Label*>& out)
     }
 }
 
+// A window that exists only in memory. Mouse events sent to it travel the whole way JUCE takes with a real
+// window (which component is under the pointer, click counting, the mouse listeners of the parents), so the
+// test also notices when the editor's own wiring is missing.
+struct FakePeer : ComponentPeer
+{
+    explicit FakePeer (Component& c) : ComponentPeer (c, 0) {}
+    void* getNativeHandle() const override                              { return nullptr; }
+    void setVisible (bool) override                                     {}
+    void setTitle (const String&) override                              {}
+    void setBounds (const Rectangle<int>& b, bool) override             { bounds = b; }
+    Rectangle<int> getBounds() const override                           { return bounds; }
+    Point<float> localToGlobal (Point<float> p) override                { return p + bounds.getPosition().toFloat(); }
+    Point<float> globalToLocal (Point<float> p) override                { return p - bounds.getPosition().toFloat(); }
+    using ComponentPeer::localToGlobal;
+    using ComponentPeer::globalToLocal;
+    void setMinimised (bool) override                                   {}
+    bool isMinimised() const override                                   { return false; }
+    bool isShowing() const override                                     { return true; }
+    void setFullScreen (bool) override                                  {}
+    bool isFullScreen() const override                                  { return false; }
+    void setIcon (const Image&) override                                {}
+    bool contains (Point<int> p, bool) const override                   { return bounds.withZeroOrigin().contains (p); }
+    OptionalBorderSize getFrameSizeIfPresent() const override           { return {}; }
+    BorderSize<int> getFrameSize() const override                       { return {}; }
+    bool setAlwaysOnTop (bool) override                                 { return true; }
+    void toFront (bool) override                                        {}
+    void toBehind (ComponentPeer*) override                             {}
+    bool isFocused() const override                                     { return false; }
+    void grabFocus() override                                           {}
+    void repaint (const Rectangle<int>&) override                       {}
+    void performAnyPendingRepaintsNow() override                        {}
+    void setAlpha (float) override                                      {}
+    StringArray getAvailableRenderingEngines() override                 { return { "none" }; }
+    void textInputRequired (Point<int>, TextInputTarget&) override      {}
+    Rectangle<int> bounds;
+};
+
+struct Stage : Component
+{
+    ComponentPeer* createNewPeer (const DesktopWindowOptions&) override { return new FakePeer (*this); }
+};
+
 int main (int argc, char* argv[])
 {
     ScopedJuceInitialiser_GUI init;
@@ -175,14 +217,28 @@ int main (int argc, char* argv[])
         c.mouseDoubleClick (mk (c, a, a, 2, false, left));
         view->mouseDoubleClick (mk (c, a, a, 2, false, left));
     };
-    auto wheelRaw = [&] (Component& c, float delta)
+    // n clicks in quick succession on one spot, as JUCE delivers them: from the second on the click count is
+    // 2, 3 ... and a mouseDoubleClick follows each mouse-up
+    auto fastClicks = [&] (Component& c, Point<float> a, int n)
+    {
+        for (int k = 1; k <= n; ++k)
+        {
+            clickRaw (c, a, left, k);
+            if (k >= 2)
+            {
+                c.mouseDoubleClick (mk (c, a, a, k, false, left));
+                view->mouseDoubleClick (mk (c, a, a, k, false, left));
+            }
+        }
+    };
+    auto wheelRaw = [&] (Component& c, float delta, bool smooth = false, bool inertial = false)
     {
         MouseWheelDetails w;
         w.deltaX = 0.0f;
         w.deltaY = delta;
         w.isReversed = false;
-        w.isSmooth = false;
-        w.isInertial = false;
+        w.isSmooth = smooth;
+        w.isInertial = inertial;
         const auto centre = c.getLocalBounds().toFloat().getCentre();
         c.mouseWheelMove (mk (c, centre, centre, 0, false, ModifierKeys()), w);
     };
@@ -196,6 +252,12 @@ int main (int argc, char* argv[])
     auto centreOf = [] (Component& c) { return c.getLocalBounds().toFloat().getCentre(); };
     auto press = [&] (Button& b) { if (b.isEnabled() && b.onClick) b.onClick(); };
     auto deg = [] (float radians) { return radians * 180.0f / MathConstants<float>::pi; };
+    // one notch of a mouse wheel, the size JUCE reports on this system
+   #if JUCE_MAC
+    const float notch = 10.0f / 256.0f;             // juce_NSViewComponentPeer_mac.mm: a wheel without precise deltas
+   #else
+    const float notch = 0.5f * 120.0f / 256.0f;     // juce_Windowing_windows.cpp: one notch (WHEEL_DELTA 120) = 0.234
+   #endif
 
     say ("interaction tests (editor " + String (ed->getWidth()) + "x" + String (ed->getHeight()) + ", settle " + String (settleMs) + " ms):");
 
@@ -246,6 +308,21 @@ int main (int argc, char* argv[])
         typeInto (view->outputValue, "1.5");
         check ("typed Output 1.5", get (pid::output), 1.5f, 0.001f);
         check1 ("  shown as +1.5 dB", view->outputValue.getText() == "+1.5 dB");
+        // something that is not a number changes nothing
+        for (const char* junk : { "", "abc", " ", "-", "dB" })
+        {
+            typeInto (view->harmValue, junk);
+            check ("typed \"" + String (junk) + "\" into Harmonics: still 150", get (pid::harm), 150.0f, 0.01f);
+            check1 ("  and the box shows the value again", view->harmValue.getText() == "150 %");
+        }
+        setP (pid::lowCut, 5.0f);
+        typeInto (m.value, "");
+        check ("an emptied CUT box changes nothing", get (pid::lowCut), 5.0f, 0.001f);
+        typeInto (m.value, "x");
+        check ("a letter in the CUT box changes nothing", get (pid::lowCut), 5.0f, 0.001f);
+        check1 ("  and the box shows -5.0 dB again", m.value.getText() == "-5.0 dB");
+        typeInto (m.value, "0 dB");
+        check ("typed 0 dB is still a value", get (pid::lowCut), 0.0f, 0.0f);
         doubleClickRaw (view->harmKnob, centreOf (view->harmKnob));
         doubleClickRaw (view->outputKnob, centreOf (view->outputKnob));
         check ("double-click HARMONICS = 100 %", get (pid::harm), 100.0f, 0.0f);
@@ -285,9 +362,87 @@ int main (int argc, char* argv[])
         check ("U5 wheel up: one position up", get (pid::lowFreq), 1.0f, 0.0f);
         wheelRaw (s, -0.5f);
         check ("U5 wheel down: one position down", get (pid::lowFreq), 0.0f, 0.0f);
-        clickRaw (s, s.numberCentre (2), left);
-        doubleClickRaw (s, s.knobCentre());
-        check ("U5 double-click: the default position (60 Hz)", get (pid::lowFreq), (float) kDefaultFreq[Low], 0.0f);
+
+        // clicking quickly: every click counts (JUCE reports the second one as a double-click)
+        fastClicks (s, s.knobCentre(), 2);
+        check ("U5 two quick clicks on the knob: two positions on (400 Hz)", get (pid::lowFreq), 2.0f, 0.0f);
+        fastClicks (s, s.knobCentre(), 3);
+        check ("U5 three quick clicks: three on, round to 400 Hz", get (pid::lowFreq), 2.0f, 0.0f);
+        fastClicks (s, s.knobCentre(), 4);
+        check ("U5 four quick clicks: 60 Hz", get (pid::lowFreq), 0.0f, 0.0f);
+        fastClicks (s, s.numberCentre (2), 2);
+        check ("U5 a number double-clicked: that number (400 Hz)", get (pid::lowFreq), 2.0f, 0.0f);
+        fastClicks (s, s.numberCentre (1), 2);
+        check ("U5 ... 250 double-clicked: 250 Hz", get (pid::lowFreq), 1.0f, 0.0f);
+        clickRaw (s, s.numberCentre (0), left);
+
+        // a trackpad sends one swipe as many small steps and goes on after the fingers lift: one swipe = one position
+        clock += 1000;
+        for (int k = 0; k < 40; ++k)
+            wheelRaw (s, 0.01f, true);
+        for (int k = 0; k < 40; ++k)
+            wheelRaw (s, 0.01f, true, true);        // the coasting after the swipe
+        check ("U5 one trackpad swipe (40 small steps + coasting): one position, not to the end", get (pid::lowFreq), 1.0f, 0.0f);
+        clock += 1000;
+        for (int k = 0; k < 40; ++k)
+            wheelRaw (s, 0.01f, true);
+        check ("U5 a second swipe: the next position", get (pid::lowFreq), 2.0f, 0.0f);
+        clock += 1000;
+        for (int k = 0; k < 40; ++k)
+            wheelRaw (s, -0.01f, true);
+        check ("U5 a swipe the other way: one back", get (pid::lowFreq), 1.0f, 0.0f);
+        for (int k = 0; k < 20; ++k)
+            wheelRaw (s, -0.01f, true, true);       // still coasting ...
+        for (int k = 0; k < 40; ++k)
+            wheelRaw (s, -0.01f, true);             // ... when the fingers come down for the next swipe
+        check ("U5 a swipe started while the last one still coasts: one more back", get (pid::lowFreq), 0.0f, 0.0f);
+        clock += 1000;
+        for (int k = 0; k < 40; ++k)
+            wheelRaw (s, 0.01f, true);
+        check ("U5 and forward again", get (pid::lowFreq), 1.0f, 0.0f);
+       #if ! JUCE_MAC
+        clock += 1000;
+        for (int k = 0; k < 30; ++k)
+            wheelRaw (s, 0.05f);                    // a precision touchpad on Windows: fractions of a notch, not marked smooth
+        check ("U5 fractions of a wheel notch in a run: one position", get (pid::lowFreq), 2.0f, 0.0f);
+        clock += 1000;
+        for (int k = 0; k < 30; ++k)
+            wheelRaw (s, -0.05f);
+        check ("U5 ... and one back", get (pid::lowFreq), 1.0f, 0.0f);
+       #endif
+        clock += 1000;
+        for (int k = 0; k < 3; ++k)
+            wheelRaw (s, 0.002f, true);
+        check ("U5 a touch too small to be a swipe: nothing", get (pid::lowFreq), 1.0f, 0.0f);
+        clock += 1000;
+        wheelRaw (s, 0.01f, true, true);
+        check ("U5 coasting that arrives from a scroll elsewhere: nothing", get (pid::lowFreq), 1.0f, 0.0f);
+        clock += 1000;
+        wheelRaw (s, -0.5f);
+        check ("U5 a mouse wheel notch after that: one position", get (pid::lowFreq), 0.0f, 0.0f);
+
+        // a notch of the size this system reports (the 0.5 above is bigger than either): two quick notches = two positions
+        clock += 1000;
+        wheelRaw (s, notch);
+        clock += 30;
+        wheelRaw (s, notch);
+        check ("U5 two quick wheel notches of " + String (notch, 4) + ": two positions (400 Hz)", get (pid::lowFreq), 2.0f, 0.0f);
+        clock += 30;
+        wheelRaw (s, -notch);
+        clock += 30;
+        wheelRaw (s, -notch);
+        check ("U5 ... and two back (60 Hz)", get (pid::lowFreq), 0.0f, 0.0f);
+       #if ! JUCE_MAC
+        // a fast flick on a touchpad: fractions of a notch with a few steps of a whole notch or more in the middle
+        clock += 1000;
+        for (const float d : { 0.03f, 0.05f, 0.08f, 0.25f, 0.35f, 0.3f, 0.12f, 0.05f, 0.02f })
+            wheelRaw (s, d);
+        check ("U5 a touchpad flick with notch-sized steps in it: still one position", get (pid::lowFreq), 1.0f, 0.0f);
+        clock += 1000;
+        for (const float d : { -0.03f, -0.05f, -0.08f, -0.25f, -0.35f, -0.3f, -0.12f, -0.05f, -0.02f })
+            wheelRaw (s, d);
+        check ("U5 ... and one back", get (pid::lowFreq), 0.0f, 0.0f);
+       #endif
 
         auto& h = view->high.selector;
         check ("U5 HIGH has two positions", (float) h.getNumPositions(), 2.0f, 0.0f);
@@ -299,8 +454,10 @@ int main (int argc, char* argv[])
         check ("  pointer at +35 deg", h.getShownAngleDeg(), 35.0f, 0.01f);
         clickRaw (h, h.knobCentre(), left);
         check ("U5 HIGH: and round to 5k", get (pid::highFreq), 0.0f, 0.0f);
-        doubleClickRaw (h, h.knobCentre());
-        check ("U5 HIGH: double-click = 10k", get (pid::highFreq), 1.0f, 0.0f);
+        fastClicks (h, h.knobCentre(), 2);
+        check ("U5 HIGH: two quick clicks = there and back (5k)", get (pid::highFreq), 0.0f, 0.0f);
+        clickRaw (h, h.numberCentre (1), left);
+        check ("U5 HIGH: click 10k", get (pid::highFreq), 1.0f, 0.0f);
 
         check ("U6 LOW 60: shelf glyph", (float) view->low.glyph.getKind(), kLow60IsShelf ? 0.0f : 1.0f, 0.0f);
         setP (pid::lowFreq, 1.0f);
@@ -342,6 +499,40 @@ int main (int argc, char* argv[])
         const float onePercentDb = 20.0f * std::log10 (1.0f / 100.0f);
         check ("U8 1 % on the lower scale = -40 dB on the upper (deg)",
                NeedleMeter::angleFor ((onePercentDb - geo::kMeterMinDb) / (geo::kMeterMaxDb - geo::kMeterMinDb)), 0.0f, 0.01f);
+    }
+
+    // ================================================================ U8 the numbers of the lower scale are never under the needle at their own mark
+    {
+        (void) snapshot (*ed);       // draws the panel: the meter's lettering is logged
+        const auto& nums = meterPercentLog();
+        check ("U8 five numbers on the % scale", (float) nums.size(), 5.0f, 0.0f);
+        const Point<float> pivot (geo::kPivotX, geo::kPivotY);
+        auto needleAt = [&] (float angleDeg)
+        {
+            const float a = angleDeg * MathConstants<float>::pi / 180.0f;
+            const Point<float> dir (std::sin (a), -std::cos (a));
+            return Line<float> (pivot + dir * (geo::kPivotCover - 2.0f), pivot + dir * geo::kNeedleLength);
+        };
+        // the needle is 2 px wide and has a shadow 2 / 2.5 px down to the right
+        auto touches = [&] (Rectangle<float> text, float angleDeg)
+        {
+            const auto n = needleAt (angleDeg);
+            const Line<float> shadow (n.getStart() + Point<float> (2.0f, 2.5f), n.getEnd() + Point<float> (2.0f, 2.5f));
+            return text.expanded (1.5f).intersects (n) || text.expanded (1.5f).intersects (shadow);
+        };
+        bool restClear = true, ownClear = true, inFace = true;
+        const auto face = Rectangle<float> (geo::kMeterX, geo::kMeterY, geo::kMeterW, geo::kMeterH).reduced (4.0f);
+        for (const auto& r : nums)
+        {
+            restClear = restClear && ! touches (r.text, geo::kNeedleMinDeg);
+            ownClear = ownClear && ! touches (r.text, r.markDeg);
+            inFace = inFace && face.contains (r.text);
+            say ("    % number at " + String (r.markDeg, 1) + " deg: " + r.text.toString());
+        }
+        check1 ("U8 the needle at rest covers no number of the % scale", restClear);
+        check1 ("U8 the needle on a % mark does not cover that mark's number", ownClear);
+        check1 ("U8 the % numbers are inside the meter's face", inFace);
+        check ("U8 the first % mark is where the needle rests (deg)", nums.empty() ? 0.0f : nums.front().markDeg, geo::kNeedleMinDeg, 0.01f);
     }
 
     // ================================================================ U11 undo at once, U12 undo steps (no timer, no message loop)
@@ -440,6 +631,119 @@ int main (int argc, char* argv[])
         settle();
     }
 
+    // ================================================================ U11 / U12 / U5 again, the way JUCE itself delivers the mouse
+    // (through a window that exists only in memory: nothing above calls the editor's handlers for it)
+    {
+        for (const auto& id : { pid::lowCut, pid::midCut, pid::highCut })
+            setP (id, 0.0f);
+        setP (pid::lowFreq, 0.0f);
+        setP (pid::bypass, 0.0f);
+        settle();
+        proc->beginUserAction();
+        proc->undoManager.clearUndoHistory();
+        view->refreshUndoButtons();
+
+        Stage stage;
+        stage.setSize (ed->getWidth(), ed->getHeight());
+        stage.addAndMakeVisible (*ed);
+        stage.setVisible (true);
+        stage.addToDesktop (0);
+        auto* peer = stage.getPeer();
+        check1 ("the editor sits in a window without a screen", dynamic_cast<FakePeer*> (peer) != nullptr);
+        if (peer != nullptr)
+        {
+            const auto type = MouseInputSource::InputSourceType::mouse;
+            auto in = [&] (Component& c, Point<float> p) { return stage.getLocalPoint (&c, p); };
+            auto send = [&] (Point<float> p, bool down, int msLater = 1)
+            {
+                clock += msLater;
+                peer->handleMouseEvent (type, p, down ? left : ModifierKeys(), MouseInputSource::defaultPressure,
+                                        MouseInputSource::defaultOrientation, clock);
+            };
+            auto realClick = [&] (Component& c, Point<float> p, int msLater)
+            {
+                send (in (c, p), false, msLater);
+                send (in (c, p), true);
+                send (in (c, p), false);
+            };
+            auto realDrag = [&] (Component& c, Point<float> a, Point<float> b)
+            {
+                send (in (c, a), false, 2000);
+                send (in (c, a), true);
+                for (int s = 1; s <= 8; ++s)
+                    send (in (c, a + (b - a) * ((float) s / 8.0f)), true);
+                send (in (c, b), false);
+            };
+
+            auto& knob = view->low.cut;
+            const auto c = centreOf (knob);
+            realDrag (knob, c, c + Point<float> (0.0f, -60.0f));
+            const float first = get (pid::lowCut);
+            check1 ("U11 real mouse: a drag up on LOW CUT cuts (" + String (first, 2) + " dB)", first > 0.5f);
+            check1 ("U11 real mouse: Undo is lit the moment the button comes up (no timer has run)", view->undoButton.isEnabled());
+            realDrag (knob, c, c + Point<float> (0.0f, -50.0f));
+            const float second = get (pid::lowCut);
+            check1 ("U11 real mouse: a second drag goes on (" + String (second, 2) + " dB)", second > first + 0.5f);
+            press (view->undoButton);
+            check ("U11 real mouse: Undo once = after the first drag (each click is its own step)", get (pid::lowCut), first, 0.001f);
+            press (view->undoButton);
+            check ("U11 real mouse: Undo twice = before both", get (pid::lowCut), 0.0f, 0.0f);
+
+            auto& s = view->low.selector;
+            realClick (s, s.knobCentre(), 2000);
+            check ("U5 real mouse: a click on the selector's knob = next position", get (pid::lowFreq), 1.0f, 0.0f);
+            realClick (s, s.knobCentre(), 40);          // 40 ms later: JUCE calls it a double-click
+            check ("U5 real mouse: a second click right after it = the next again (400 Hz)", get (pid::lowFreq), 2.0f, 0.0f);
+            realClick (s, s.knobCentre(), 40);
+            check ("U5 real mouse: and a third = round to 60 Hz", get (pid::lowFreq), 0.0f, 0.0f);
+            press (view->undoButton);
+            check ("U12 real mouse: Undo takes back one click of the three", get (pid::lowFreq), 2.0f, 0.0f);
+            realClick (s, s.numberCentre (1), 2000);
+            realClick (s, s.numberCentre (1), 40);
+            check ("U5 real mouse: a number double-clicked = that number (250 Hz)", get (pid::lowFreq), 1.0f, 0.0f);
+
+            realClick (view->lever, view->lever.leverCentre(), 2000);
+            check ("U12 real mouse: lever down = bypass", get (pid::bypass), 1.0f, 0.0f);
+            check1 ("U12 real mouse: ... Undo lit at once", view->undoButton.isEnabled());
+            press (view->undoButton);
+            check ("U12 real mouse: ... one Undo takes it back", get (pid::bypass), 0.0f, 0.0f);
+            check ("U12 real mouse: ... and nothing else", get (pid::lowFreq), 1.0f, 0.0f);
+
+            // the wheel the same way: the time JUCE puts on each step is what tells one run of steps from the next
+            auto realWheel = [&] (Component& c, Point<float> p, float dy, bool smooth, bool inertial, int msLater)
+            {
+                clock += msLater;
+                MouseWheelDetails w;
+                w.deltaX = 0.0f;
+                w.deltaY = dy;
+                w.isReversed = false;
+                w.isSmooth = smooth;
+                w.isInertial = inertial;
+                peer->handleMouseWheel (type, in (c, p), clock, w);
+            };
+            realClick (s, s.numberCentre (0), 2000);
+            realWheel (s, s.knobCentre(), notch, false, false, 2000);
+            realWheel (s, s.knobCentre(), notch, false, false, 30);
+            check ("U5 real mouse: two quick wheel notches = two positions (400 Hz)", get (pid::lowFreq), 2.0f, 0.0f);
+            check1 ("U12 real mouse: ... Undo lit at once", view->undoButton.isEnabled());
+            press (view->undoButton);
+            check ("U12 real mouse: ... one Undo takes back the run of notches", get (pid::lowFreq), 0.0f, 0.0f);
+            for (int k = 0; k < 40; ++k)
+                realWheel (s, s.knobCentre(), 0.01f, true, false, k == 0 ? 2000 : 10);
+            for (int k = 0; k < 30; ++k)
+                realWheel (s, s.knobCentre(), 0.01f, true, true, 10);         // coasting after the fingers lift
+            check ("U5 real mouse: one trackpad swipe and its coasting = one position", get (pid::lowFreq), 1.0f, 0.0f);
+            for (int k = 0; k < 40; ++k)
+                realWheel (s, s.knobCentre(), 0.01f, true, false, k == 0 ? 2000 : 10);
+            check ("U5 real mouse: the next swipe = the next position", get (pid::lowFreq), 2.0f, 0.0f);
+            send ({ -50.0f, -50.0f }, false, 2000);     // the pointer leaves
+        }
+        stage.removeFromDesktop();
+        stage.removeChildComponent (ed);
+        setP (pid::lowFreq, 0.0f);
+        settle();
+    }
+
     // ================================================================ U10 the panel follows the host
     {
         setP (pid::lowCut, 7.5f);
@@ -466,7 +770,22 @@ int main (int argc, char* argv[])
     // ================================================================ U13 hints
     {
         check1 ("U13 hint: LOW CUT", view->hintFor (&view->low.cut).startsWith ("LOW CUT"));
-        check1 ("U13 hint: MID CUT value box", view->hintFor (&view->mid.value).startsWith ("MID CUT"));
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            const auto h = view->hintFor (&view->module (b).value);
+            check1 ("U13 hint: " + String (b == Low ? "LOW" : b == Mid ? "MID" : "HIGH") + " CUT value box says what a double-click on it does (type a value)",
+                    h.startsWith (String (b == Low ? "LOW" : b == Mid ? "MID" : "HIGH") + " CUT") && h.contains (ko (u8"입력"))
+                        && ! h.contains (ko (u8"더블클릭 = 0")) && ! h.contains (ko (u8"드래그")));
+        }
+        for (auto* v : { &view->harmValue, &view->outputValue })
+        {
+            const auto h = view->hintFor (v);
+            check1 ("U13 hint: " + String (v == &view->harmValue ? "HARMONICS" : "OUTPUT") + " value box: type a value, not the knob's reset",
+                    h.contains (ko (u8"입력")) && ! h.contains (ko (u8"더블클릭 =")));
+        }
+        check1 ("U13 hint: the knobs keep theirs (double-click = 0 / 100 % / 0 dB)",
+                view->hintFor (&view->low.cut).contains (ko (u8"더블클릭 = 0")) && view->hintFor (&view->harmKnob).contains (ko (u8"더블클릭 = 100 %"))
+                    && view->hintFor (&view->outputKnob).contains (ko (u8"더블클릭 = 0 dB")));
         check1 ("U13 hint: HIGH CUT tells where its harmonics come from", view->hintFor (&view->high.cut).contains (ko (u8"바로 아래 소리")));
         check1 ("U13 hint: LOW selector", view->hintFor (&view->low.selector).contains ("60 Hz"));
         check1 ("U13 hint: MID selector", view->hintFor (&view->mid.selector).contains ("1.2 kHz"));
@@ -568,7 +887,7 @@ int main (int argc, char* argv[])
             }
         }
         say ("    " + String (hints.size()) + " hint texts; the longest needs " + String (longest, 0) + " of " + String (view->hintLabel.getWidth()) + " px");
-        check1 ("U2 every hint fits the hint bar (Windows and Mac wording)", hints.size() >= 14 && longest <= (float) view->hintLabel.getWidth());
+        check1 ("U2 every hint fits the hint bar (Windows and Mac wording)", hints.size() >= 19 && longest <= (float) view->hintLabel.getWidth());
         check1 ("U2 the version fits its corner", fits (view->versionLabel, view->versionLabel.getText()));
         auto& lf = ed->getLookAndFeel();
         const auto buttonFont = lf.getTextButtonFont (view->undoButton, view->undoButton.getHeight());

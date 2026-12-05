@@ -82,6 +82,15 @@ struct EngraveRecord
 };
 std::vector<EngraveRecord>& engraveLog();
 
+/** A number of the meter's lower (%) scale: where its digits are and the needle angle of its mark
+    (for the UI test: the needle on a mark, or at rest, does not cover the number). */
+struct MeterNumber
+{
+    juce::Rectangle<float> text;
+    float markDeg = 0.0f;
+};
+std::vector<MeterNumber>& meterPercentLog();
+
 /** Everything on the panel that never moves: plate, ears, grooves, screws, lettering, scales, the meter's face. */
 void drawFaceplate (juce::Graphics&, const Palette&);
 

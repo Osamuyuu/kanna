@@ -148,3 +148,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/Kanna-windows.zip
+
+  # On a version tag, once both zips are on the release: the README's one-line macOS install on a clean Mac.
+  verify-mac-install:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ mac, windows ]
+    uses: ./.github/workflows/verify-mac-install.yml

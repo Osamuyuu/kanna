@@ -19,6 +19,12 @@ from scipy.signal import butter, lfilter, resample_poly, sosfilt
 HOST, PLUGIN, WORK = (os.path.abspath(a) for a in sys.argv[1:4])
 os.makedirs(WORK, exist_ok=True)
 
+# An Audio Unit differs from the VST3 in two ways that are the format's, not the plug-in's:
+# - JUCE's Audio Unit hosting (which KannaHost uses) has no 64-bit processing, so the renders that ask for it
+#   are left out (the VST3 run covers them);
+# - an Audio Unit lists its parameters by their IDs' hash, not in the order they were declared.
+IS_AU = PLUGIN.rstrip("/\\").lower().endswith(".component")
+PRECISIONS = (False,) if IS_AU else (False, True)
 RATES = (44100, 48000, 96000)
 LOW, MID, HIGH = 0, 1, 2
 FREQS = ((60.0, 250.0, 400.0), (500.0, 700.0, 1200.0), (5000.0, 10000.0))
@@ -280,14 +286,17 @@ def m1():
     runs = []
     for fs in (44100, 48000, 96000, 192000):
         for name, x in (("noise", noise(fs, 0.5, 0.2)), ("sine", sine(fs, 997, 0.5, 0.5))):
-            for dbl in (False, True):
+            for dbl in PRECISIONS:
                 runs.append((fs, name, dbl, render(f"m1_{fs}_{name}_{'d' if dbl else 'f'}", x, fs,
                                                    params(harm=200.0), ("--double",) if dbl else ())))
     def go():
         bad = [f"{fs} {name} {'double' if dbl else 'float'}" for fs, name, dbl, k in runs
                if not np.array_equal(inp(k), out(k)) or (dbl and result(k).get("double") != "1")]
-        check("M1 no cut (Harmonics 200 %): output = input bit for bit from the first sample, float and double, 44.1-192 kHz",
+        check("M1 no cut (Harmonics 200 %): output = input bit for bit from the first sample, "
+              + ("float" if IS_AU else "float and double") + ", 44.1-192 kHz",
               not bad, ", ".join(bad) if bad else f"{len(runs)} renders")
+        if IS_AU:
+            print("       (64-bit processing is not offered through the Audio Unit host interface: those renders are skipped)", flush=True)
     analyses.append(go)
 
 
@@ -531,6 +540,47 @@ def m8():
     analyses.append(go)
 
 
+# ---------------------------------------------------------------- M8b HIGH with broadband material and with a tone below the corner
+# HIGH adds the smaller of what the shelf removed and what the octave below the corner holds. These are the
+# numbers the README quotes: on pink noise the harmonics level off once the cut removes more than that octave
+# holds, and a tone below the corner, which the first-order shelf also takes a little off, gets a 2nd harmonic.
+def m8b():
+    fs = 48000
+    n = 4 * fs
+    sp = np.fft.rfft(np.random.default_rng(41).standard_normal(n))
+    sp[1:] /= np.sqrt(np.fft.rfftfreq(n, 1.0 / fs)[1:])
+    sp[0] = 0.0
+    pink = np.fft.irfft(sp, n)
+    pink *= 0.1 / rms(pink)                     # -20 dBFS RMS
+    cuts = (1.0, 3.0, 6.0, 9.0, 12.0)
+    runs = [(i, cut, render(f"m8b_{i}_{int(cut)}_0", pink, fs, band_params(HIGH, i, cut, harm=0.0)),
+             render(f"m8b_{i}_{int(cut)}_200", pink, fs, band_params(HIGH, i, cut, harm=200.0))) for i in (0, 1) for cut in cuts]
+    tone_cuts = (1.0, 3.0, 6.0, 12.0)
+    tone = [(cut, render(f"m8b_tone_{int(cut)}", sine(fs, 5000, 2.0, 0.25), fs, band_params(HIGH, 1, cut))) for cut in tone_cuts]
+
+    def go():
+        print("   HIGH with pink noise (-20 dBFS RMS, 48 kHz): added harmonics relative to the input, dB")
+        print("     cut      " + " ".join(f"{c:6.0f}" for c in cuts))
+        bad = []
+        for i in (0, 1):
+            # the harmonics alone at 100 % = (render at 200 % - render at 0 %) / 2, over the last two seconds
+            lv = [rms((out(k2)[2 * fs:, 0].astype(np.float64) - out(k0)[2 * fs:, 0]) / 2.0) / 0.1
+                  for ii, cut, k0, k2 in runs if ii == i]
+            print(f"     {pos_name(HIGH, i):9s}" + " ".join(f"{db(v):6.1f}" for v in lv))
+            if any(b < a * 0.99885 for a, b in zip(lv, lv[1:])):
+                bad.append(pos_name(HIGH, i))
+        check("M8b HIGH 5k / 10k, pink noise, 1 / 3 / 6 / 9 / 12 dB: the harmonics never get smaller as the cut grows", not bad, ", ".join(bad))
+        print("   a 5 kHz tone alone (-12 dBFS) through HIGH 10k, relative to the tone going in:  cut | 5 kHz | 10 kHz")
+        h = []
+        for cut, k in tone:
+            y = out(k)[:, 0]
+            h.append(amp_at(y, fs, 10000))
+            print(f"     -{cut:4.1f} dB | {db(amp_at(y, fs, 5000) / 0.25):6.2f} | {db(h[-1] / 0.25):6.1f}")
+        check("M8b ... the tone's 2nd harmonic grows with the cut (the shelf takes more of the tone)",
+              all(b > a for a, b in zip(h, h[1:])))
+    analyses.append(go)
+
+
 # ---------------------------------------------------------------- M9 level independent, M15 Harmonics knob
 def m9_m15():
     fs = 48000
@@ -680,7 +730,8 @@ def m19_to_m27():
     prec = []
     for r in RATES:
         x = noise(r, 2.0, 0.1, seed=11)
-        prec.append((r, render(f"m22_{r}_f", x, r, params(**cut_all)), render(f"m22_{r}_d", x, r, params(**cut_all), ("--double",))))
+        if not IS_AU:
+            prec.append((r, render(f"m22_{r}_f", x, r, params(**cut_all)), render(f"m22_{r}_d", x, r, params(**cut_all), ("--double",))))
     x = noise(fs, 2.0, 0.1, seed=12)
     blocks = [(n, render(f"m23_{n}", x, fs, params(**cut_all), ("--block", n))) for n in (512, 1, 17, 4096)]
     blocks.append(("random 1-512", render("m23_random", x, fs, params(**cut_all), ("--block", 512, "--random"))))
@@ -701,17 +752,24 @@ def m19_to_m27():
     def go():
         e = max(abs(db(amp_at(out(k)[:, 0], fs, 1000) / 0.1) - g) for g, k in outp)
         check("M19 Output -12 / 0 / +12 dB within 0.05 dB", e <= 0.05, f"worst {e:.4f} dB")
-        w = max(db(np.max(np.abs(out(a).astype(np.float64) - out(b)))) for r, a, b in prec)
-        ok = all(result(b).get("double") == "1" for r, a, b in prec)
-        check("M22 32-bit and 64-bit processing give the same output (difference under -120 dBFS)", w <= -120.0 and ok, f"{w:.1f} dBFS")
+        if IS_AU:
+            print("[skip] M22 32-bit against 64-bit processing (not offered through the Audio Unit host interface)", flush=True)
+        else:
+            w = max(db(np.max(np.abs(out(a).astype(np.float64) - out(b)))) for r, a, b in prec)
+            ok = all(result(b).get("double") == "1" for r, a, b in prec)
+            check("M22 32-bit and 64-bit processing give the same output (difference under -120 dBFS)", w <= -120.0 and ok, f"{w:.1f} dBFS")
         ref = out(blocks[0][1]).astype(np.float64)
         w = max(db(np.max(np.abs(out(k) - ref))) for n, k in blocks[1:])
         check("M23 host block sizes 1 / 17 / 4096 / random against 512: difference under -120 dBFS", w <= -120.0, f"{w:.1f} dBFS")
         r = result(state)
         check("M26 state: saved and loaded into a new instance, all parameters come back", r.get("statemism") == "0" and r.get("nparams") == "9",
               f"{r.get('nparams')} parameters, {r.get('statemism')} mismatches")
-        check("M26 parameter names as the host sees them",
-              r.get("names") == "Low_Freq|Low_Cut_Amount|Mid_Freq|Mid_Cut_Amount|High_Freq|High_Cut_Amount|Harmonics|Output|Bypass|", r.get("names", ""))
+        want = "Low_Freq|Low_Cut_Amount|Mid_Freq|Mid_Cut_Amount|High_Freq|High_Cut_Amount|Harmonics|Output|Bypass|"
+        got = r.get("names", "")
+        if IS_AU:       # the same nine names, in the Audio Unit's own order
+            check("M26 parameter names as the host sees them (Audio Unit: any order)", sorted(got.split("|")) == sorted(want.split("|")), got)
+        else:
+            check("M26 parameter names as the host sees them, in the order they were declared", got == want, got)
         check("M2 tail length reported to the host: 0.05 s", r.get("tail") == "0.05" or r.get("tail") == "0.050", r.get("tail", "?"))
         silent = db(np.max(np.abs(out(k_lr)[:, 1])))
         check("M27 a tone on the left only: the right output stays silent", silent <= -140.0, f"{silent:.1f} dBFS")
@@ -762,7 +820,7 @@ def m24_m25():
     analyses.append(go)
 
 
-for t in (m1, m2_to_m5, m6_m10, m_model, m8, m9_m15, m11, m12, m13_m14, m17_m18_m20_m21, m19_to_m27, m24_m25):
+for t in (m1, m2_to_m5, m6_m10, m_model, m8, m8b, m9_m15, m11, m12, m13_m14, m17_m18_m20_m21, m19_to_m27, m24_m25):
     t()
 print(f"rendering {len(jobs)} signals ...", flush=True)
 if run_batch():

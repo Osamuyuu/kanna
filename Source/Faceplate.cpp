@@ -106,6 +106,12 @@ std::vector<EngraveRecord>& engraveLog()
     return log;
 }
 
+std::vector<MeterNumber>& meterPercentLog()
+{
+    static std::vector<MeterNumber> log;
+    return log;
+}
+
 float cutAngle (float cutDb) noexcept
 {
     return geo::kRotaryStart + (geo::kRotaryEnd - geo::kRotaryStart) * cutToProportion (cutDb);
@@ -209,6 +215,7 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
 {
     using J = juce::Justification;
     engraveLog().clear();
+    meterPercentLog().clear();
     const float W = (float) geo::kWidth, H = (float) geo::kBodyHeight;
     const auto shade = juce::Colours::black.withAlpha (p.light ? 0.22f : 0.60f);
     const auto shine = juce::Colours::white.withAlpha (p.light ? 0.55f : 0.07f);
@@ -362,7 +369,9 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
                 print (g, juce::String (db), Rect (34.0f, 18.0f).withCentre (polar (pivot, geo::kDbNumberRadius, angleForDb ((float) db))),
                        uiFont (15.0f, true), J::centred, p.meterInk);
         }
-        // lower scale: the same as a percentage
+        // lower scale: the same as a percentage. The needle sweeps across this scale, so each number sits
+        // beside its mark (on the left of the line the needle makes there), not on it: the needle at rest
+        // or on a mark never lies across the number that belongs to it.
         struct Pct { float value; const char* text; };
         for (const auto& s : { Pct { 0.1f, "0.1" }, Pct { 0.3f, "0.3" }, Pct { 1.0f, "1" }, Pct { 3.0f, "3" }, Pct { 10.0f, "10" } })
         {
@@ -370,10 +379,14 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
             const auto a = polar (pivot, geo::kPctArcRadius, ang), b2 = polar (pivot, geo::kPctArcRadius - 7.0f, ang);
             g.setColour (p.meterInk);
             g.drawLine (a.x, a.y, b2.x, b2.y, 1.3f);
-            print (g, s.text, Rect (30.0f, 18.0f).withCentre (polar (pivot, geo::kPctNumberRadius, ang)), uiFont (15.0f), J::centred, p.meterInk);
+            const float textWidth = juce::GlyphArrangement::getStringWidth (uiFont (15.0f), s.text);
+            const float aside = 0.5f * textWidth * std::abs (std::cos (ang)) + 6.0f * std::abs (std::sin (ang)) + 5.0f;
+            const auto centre = polar (pivot, geo::kPctNumberRadius, ang) + Pt (-std::cos (ang), -std::sin (ang)) * aside;
+            meterPercentLog().push_back ({ Rect (textWidth, 12.0f).withCentre (centre), ang * 180.0f / juce::MathConstants<float>::pi });
+            print (g, s.text, Rect (30.0f, 18.0f).withCentre (centre), uiFont (15.0f), J::centred, p.meterInk);
         }
         print (g, "dB", { face.getX() + 6.0f, face.getY() + 3.0f, 28.0f, 18.0f }, uiFont (15.0f), J::centredLeft, p.meterInk);
-        print (g, "%", Rect (20.0f, 18.0f).withCentre (polar (pivot, 92.0f, rad (-66.0f))), uiFont (15.0f), J::centred, p.meterInk);
+        print (g, "%", Rect (20.0f, 18.0f).withCentre (polar (pivot, 104.0f, rad (-70.0f))), uiFont (15.0f), J::centred, p.meterInk);
         // the name sits in the corner the needle never rests in
         print (g, "HARMONICS", { face.getRight() - 106.0f, 200.0f, 100.0f, 18.0f }, uiFont (15.0f, true), J::centredRight, p.meterInk);
         // cover over the needle's pivot

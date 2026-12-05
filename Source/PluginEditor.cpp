@@ -93,6 +93,8 @@ MainView::MainView (KannaAudioProcessor& p)
         ko (u8"LOW CUT — 고른 주파수를 깎는 양. 깎을수록 배음이 더해집니다") + fine,
         ko (u8"MID CUT — 고른 주파수를 깎는 양. 깎을수록 배음이 더해집니다") + fine,
         ko (u8"HIGH CUT — 고른 주파수 위를 깎는 양. 깎은 대역 바로 아래 소리로 배음을 만듭니다") + fine };
+    // the number under a knob is not the knob: a double-click on it opens it for typing
+    const auto typeHint = ko (u8" — 숫자 칸. 더블클릭하면 값을 직접 입력합니다 (Enter = 적용, Esc = 취소)");
     const juce::String selHint[kNumBands] = {
         ko (u8"LOW 주파수 — 60 Hz(쉘빙) / 250 / 400 Hz. 숫자를 누르거나 노브를 눌러 넘깁니다"),
         ko (u8"MID 주파수 — 500 / 700 Hz / 1.2 kHz. 숫자를 누르거나 노브를 눌러 넘깁니다"),
@@ -101,16 +103,16 @@ MainView::MainView (KannaAudioProcessor& p)
     {
         auto& m = module (b);
         setHint (m.cut, cutHint[b]);
-        setHint (m.value, cutHint[b]);
+        setHint (m.value, juce::String (b == Low ? "LOW" : b == Mid ? "MID" : "HIGH") + " CUT" + typeHint);
         setHint (m.selector, selHint[b]);
         setHint (m.lamp, ko (u8"이 밴드가 만드는 배음의 양. 컷이 0이면 꺼집니다"));
     }
     const auto harmHint = ko (u8"HARMONICS — 더해지는 배음의 양. 100 % = 기본, 0 % = 컷만 (더블클릭 = 100 %)");
     const auto outHint = ko (u8"OUTPUT — 출력 레벨 (더블클릭 = 0 dB)");
     setHint (harmKnob, harmHint);
-    setHint (harmValue, harmHint);
+    setHint (harmValue, "HARMONICS" + typeHint);
     setHint (outputKnob, outHint);
-    setHint (outputValue, outHint);
+    setHint (outputValue, "OUTPUT" + typeHint);
     setHint (lever, ko (u8"IN — 내리면 바이패스"));
     setHint (undoButton, ko (u8"방금 바꾼 것을 되돌립니다"));
     setHint (redoButton, ko (u8"되돌린 것을 다시 적용합니다"));

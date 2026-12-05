@@ -1,16 +1,16 @@
 Kanna v1.0.0 — 컷 전용 EQ (macOS: VST3 + AU, Apple Silicon / Intel 공용, macOS 10.15 이상)
 
-■ 설치 (권장: 보안 경고 없이)
+■ 설치 (권장)
   1. 터미널(Terminal) 앱을 열고 아래 한 줄을 붙여 넣은 뒤 Enter
        curl -fsSL https://raw.githubusercontent.com/Osamuyuu/kanna/main/install-mac.sh | bash
-     (터미널로 받은 파일에는 macOS가 '인터넷에서 받음' 표시를 붙이지 않아서
-      "Apple은 ... 악성 코드가 없음을 확인할 수 없습니다" 경고가 안 뜸. 예전 설치본도 교체됨)
+     (최신 릴리스의 Kanna-mac.zip을 받아 아래 위치에 복사하고, macOS가 붙이는
+      '인터넷에서 받음' 표시(quarantine)를 지움. 예전 설치본도 교체됨)
   2. DAW 재시작 → 플러그인 목록 Osamuyuu > Kanna
      설치 위치 (관리자 암호 필요 없음):
        ~/Library/Audio/Plug-Ins/VST3/Kanna.vst3
        ~/Library/Audio/Plug-Ins/Components/Kanna.component  (AU, Logic용)
   이 압축 파일로 설치하는 경우: 터미널에서 이 폴더로 이동해  bash install.command
-     (macOS 15부터는 우클릭 → 열기로 경고를 넘길 수 없음. Finder에서 열려면
+     (install.command도 '인터넷에서 받음' 표시를 지움. Finder에서 열다가 막히면
       시스템 설정 → 개인정보 보호 및 보안 → '그래도 열기')
   제거:  bash uninstall.command
 
@@ -19,6 +19,7 @@ Kanna v1.0.0 — 컷 전용 EQ (macOS: VST3 + AU, Apple Silicon / Intel 공용, 
   깎지 않으면(0 dB) 배음도 없고, 많이 깎을수록 배음도 늘어납니다.
   LOW·MID는 깎아 낸 소리로 2차·3차 배음을 만듭니다. HIGH는 깎인 대역의 배음이 들리지 않는 높이라서,
   깎인 대역 바로 아래 소리로 2차 배음을 만들고 양은 깎인 양에 맞춥니다.
+  (HIGH는 그 아래 대역 소리보다 더 많이 깎으면 배음이 더 늘지 않습니다. 핑크 노이즈로 재면 5k는 6 dB, 10k는 9 dB쯤부터)
 
 ■ 노브 · 스위치
   LOW   주파수 60 Hz(쉘빙) / 250 / 400 Hz(벨),  CUT 0 ~ 12 dB
@@ -27,12 +28,14 @@ Kanna v1.0.0 — 컷 전용 EQ (macOS: VST3 + AU, Apple Silicon / Intel 공용, 
   CUT 노브     7시 = 0 dB, 12시 = 4 dB, 오른쪽 끝 = 12 dB. 눈금 숫자가 실제 dB
                벨: 표시한 주파수에서 그만큼 깎임 / 쉘빙: 표시한 주파수에서 절반(dB), 멀어질수록 전부
   주파수 노브  숫자를 누르면 그 위치, 노브를 누르면 다음 위치(Shift+클릭 = 이전),
-               위아래 드래그·휠로도 넘어감, 더블클릭 = 기본 위치
+               빠르게 여러 번 눌러도 누른 만큼 넘어감. 위아래 드래그·휠로도 넘어감
+               (휠은 한 칸에 한 위치, 트랙패드는 한 번 쓸 때 한 위치)
   HARMONICS    더해지는 배음의 양 0 ~ 200 %. 100 % = 기본, 0 % = 컷만
   OUTPUT       출력 레벨 -12 ~ +12 dB (자동 음량 보정은 없음)
   IN           레버를 내리면 바이패스 (DAW의 바이패스 버튼과 연동)
   Undo / Redo  방금 바꾼 것을 되돌리기 / 다시 적용 (클릭 한 번, 숫자 입력 한 번, 휠 한 묶음이 한 단계)
-  (노브: 드래그·휠, 더블클릭 = 기본값, Cmd+드래그 = 미세 조절. 노브 아래 숫자 칸 더블클릭 = 직접 입력)
+  (노브: 드래그·휠, 더블클릭 = 기본값, Cmd+드래그 = 미세 조절. 노브 아래 숫자 칸 더블클릭 = 직접 입력,
+   Enter = 적용, Esc = 취소, 숫자가 아닌 입력은 무시)
 
 ■ 화면
   바늘 미터    원음 대비 더해진 배음의 양. 위 눈금 dB(-60 ~ -20), 아래 눈금 %(0.1 ~ 10)
@@ -55,6 +58,6 @@ Kanna v1.0.0 — 컷 전용 EQ (macOS: VST3 + AU, Apple Silicon / Intel 공용, 
 
 ■ 문제 해결
   목록에 안 보임      DAW를 완전히 껐다 켜고 플러그인 다시 검색. Logic은 AU(Components 폴더)를 씀
-  "열 수 없습니다" 경고  위의 터미널 한 줄로 다시 설치 (브라우저로 받은 파일에만 뜨는 경고)
+  "열 수 없습니다" 경고  위의 터미널 한 줄로 다시 설치 (설치하면서 '인터넷에서 받음' 표시를 지움)
   글자가 작거나 큼    톱니바퀴 → UI Scale에서 화면 배율 변경
   배음이 너무 많거나 탁함  HARMONICS를 낮춤 (0 %면 컷만 남음)
