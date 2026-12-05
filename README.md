@@ -28,11 +28,17 @@ macOS refuses to open a copy put in place some other way, allow it in System Set
 *Open Anyway*.
 
 The macOS build is made and tested on GitHub's Mac runners only (see the end of *How it works*): the
-workflow attaches `Kanna-mac.zip` to a release only after the build, `auval`, the measurements and the UI
-test have passed there, and then runs the one-liner above on a clean Mac and checks what it installed.
+workflow publishes a release, with `Kanna-mac.zip` and `Kanna-windows.zip` together, only after the build,
+`auval`, the measurements and the UI test have passed there and the Windows build has passed its tests, and
+then runs the one-liner above on a clean Mac and checks what it installed.
 
 **Windows** — [Releases](../../releases)에서 `Kanna-windows.zip` → 압축 해제 → `설치.bat` 더블클릭 → 관리자 승인 → DAW 재시작
 (`C:\Program Files\Common Files\VST3`).
+
+`설치.bat` asks for administrator rights once, copies the plug-in and then compares the installed file with the
+new one byte for byte: while a DAW has Kanna loaded the old file cannot be replaced, and the script says so
+(close the DAW and run it again) instead of reporting success. `제거.bat` likewise says when it could not
+remove the folder. `tests/check_install_bat.py` runs both on copies that install into a temporary folder.
 
 ## 기능 / Features
 
@@ -100,11 +106,25 @@ through the oversampling filters and are not delay compensated; the EQ itself ha
 `tests/check_kanna.py` measures the built plug-in in a host (`KannaHost`): no cut = bit-exact, latency,
 every curve against its analogue prototype, harmonic amounts against the cut (and against a Python model
 of the signal path), level independence, aliasing, difference tones, hiss, switching frequency and bypass
-without clicks, automation without zipper noise, 32 / 64 bit, block sizes, silence / DC / NaN input, state,
-stereo. CI runs it on macOS (VST3 and AU) and on Windows (VST3), plus `auval` and the UI test (`KannaUiShot`).
+(the parameter and the host's own bypass) without clicks, automation without zipper noise, 32 / 64 bit, block
+sizes, silence / DC / NaN input, state, stereo. CI runs it on macOS (VST3 and AU) and on Windows (VST3), plus
+`auval` and the UI test (`KannaUiShot`).
 Through the Audio Unit the 64-bit renders are left out (JUCE's Audio Unit hosting, which `KannaHost` uses, has
 no 64-bit processing) and the parameter names are compared in any order (an Audio Unit lists its parameters
 in an order of its own).
+
+Bypass and `reset()`: when a host switches Bypass on through an Audio Unit's bypass property, JUCE's Audio
+Unit wrapper sets the Bypass parameter and then calls the plug-in's `reset()`, whether or not audio is
+running (read in the JUCE 9.0.6 sources). Emptying the filters there would replace the 20 ms bypass fade with
+a jump. Kanna carries out a `reset()` at the start of the next block, and leaves everything as it is when
+Bypass is on but its fade is not over, audio has been processed since the filters were last emptied, and that
+block comes less than half a second plus one block (of the size the host announced) after the previous one:
+the audio ran on, and the fade goes on as it does for the parameter. After a longer pause the audio had stopped
+and everything is emptied as usual. A host that stops for less than that, switches Bypass on, resets and plays
+again gets nothing emptied: the fade at the start of the new render begins from the earlier audio.
+`KannaUiShot` makes the wrapper's two calls on the processor (M20b); M20b in `check_kanna.py` switches the
+host's own bypass through `KannaHost`, which in the macOS Audio Unit run goes through JUCE's wrapper. Not tried
+in a DAW.
 
 ## Build
 

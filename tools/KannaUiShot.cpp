@@ -16,6 +16,10 @@ using namespace kanna;
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
 
+// the processor's clock in the reset() tests below: they move it on themselves
+static uint32 testNowMs = 0;
+static uint32 testClock() { return testNowMs; }
+
 static Image snapshot (Component& c)
 {
     return c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
@@ -1067,6 +1071,169 @@ int main (int argc, char* argv[])
         check ("tail reported (s)", (float) fresh->getTailLengthSeconds(), 0.05f, 1.0e-6f);
         check1 ("double precision offered", fresh->supportsDoublePrecisionProcessing());
         check1 ("the host's bypass is the Bypass parameter", fresh->getBypassParameter() == fresh->apvts.getParameter (pid::bypass));
+    }
+
+    // ================================================================ M20b the host's bypass through the Audio Unit
+    // When a host switches an Audio Unit's bypass property on, JUCE's wrapper (juce_audio_plugin_client_AU_1.mm,
+    // JUCE 9.0.6) sets the Bypass parameter and then calls reset(), also while the audio runs. The same two calls
+    // are made here, between two blocks. The processor runs on a test clock that moves on by one block's time
+    // from one block to the next; "the next block N ms later" is a longer step of that clock.
+    {
+        auto cutSixDb = [] (KannaAudioProcessor& p)       // LOW 250 / MID 700 / HIGH 10k cut 6 dB, as M20
+        {
+            const std::pair<const String*, float> values[] = { { &pid::lowFreq, 1.0f }, { &pid::lowCut, 6.0f }, { &pid::midFreq, 1.0f },
+                                                               { &pid::midCut, 6.0f }, { &pid::highFreq, 1.0f }, { &pid::highCut, 6.0f } };
+            for (const auto& [id, v] : values)
+            {
+                auto* q = p.apvts.getParameter (*id);
+                q->setValueNotifyingHost (q->convertTo0to1 (v));
+            }
+        };
+        auto tone = [] (double fs, int i) { return (float) (0.25 * std::sin (2.0 * MathConstants<double>::pi * 300.0 * i / fs)); };
+
+        struct Take { std::vector<float> x, y; int at = 0; };
+        // A 300 Hz tone, amplitude 0.25, in blocks of blk. At preS seconds (on a block boundary) Bypass goes on,
+        // with reset() right after it when withReset; the block after that comes gapMs after the one before
+        // (0 = one block's time, as while audio runs). reprepare: prepareToPlay() again just before (no audio since).
+        // silence: the input is silence from the switch on.
+        auto take = [&] (double fs, int blk, double preS, double postS, bool withReset, uint32 gapMs,
+                         bool silence = false, bool reprepare = false)
+        {
+            Take t;
+            const int len = (int) std::lround ((preS + postS) * fs);
+            t.at = (int) std::lround (preS * fs);
+            for (int i = 0; i < len; ++i)
+                t.x.push_back (silence && i >= t.at ? 0.0f : tone (fs, i));
+            t.y.assign ((size_t) len, 0.0f);
+            auto p = std::make_unique<KannaAudioProcessor>();
+            p->setClockForTesting (&testClock);
+            p->setPlayConfigDetails (2, 2, fs, blk);
+            cutSixDb (*p);
+            testNowMs = 1000000;
+            p->prepareToPlay (fs, blk);
+            AudioBuffer<float> buf;
+            MidiBuffer midi;
+            uint32 gap = 0;
+            for (int pos = 0; pos < len;)
+            {
+                if (pos == t.at)
+                {
+                    if (reprepare)
+                        p->prepareToPlay (fs, blk);
+                    p->getBypassParameter()->setValueNotifyingHost (1.0f);
+                    if (withReset)
+                        p->reset();
+                    if (gapMs > 0)
+                        gap = gapMs;
+                }
+                testNowMs += gap;
+                int n = jmin (blk, len - pos);
+                if (pos < t.at)
+                    n = jmin (n, t.at - pos);
+                buf.setSize (2, n, false, false, true);
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < n; ++i)
+                        buf.setSample (c, i, t.x[(size_t) (pos + i)]);
+                p->processBlock (buf, midi);
+                for (int i = 0; i < n; ++i)
+                    t.y[(size_t) (pos + i)] = buf.getSample (0, i);
+                gap = (uint32) std::lround (1000.0 * n / fs);
+                pos += n;
+            }
+            return t;
+        };
+        auto maxStep = [] (const std::vector<float>& v, int from, int to)
+        {
+            double m = 0.0;
+            for (int i = jmax (1, from); i < jmin ((int) v.size(), to); ++i)
+                m = jmax (m, (double) std::abs (v[(size_t) i] - v[(size_t) i - 1]));
+            return m;
+        };
+        auto sameFrom = [] (const Take& t, int from)       // the output is the input, bit for bit, from 'from' on
+        {
+            for (size_t i = (size_t) from; i < t.x.size(); ++i)
+                if (t.y[i] != t.x[i])
+                    return false;
+            return true;
+        };
+
+        for (double fs : { 44100.0, 48000.0, 96000.0 })
+        {
+            const auto lever = take (fs, 512, 1.0, 0.6, false, 0);      // the parameter alone: IN lever, a VST3 host's bypass
+            const auto au = take (fs, 512, 1.0, 0.6, true, 0);          // the parameter, then reset()
+            const int w = (int) (0.04 * fs);
+            const double stepTone = maxStep (au.x, au.at - w, au.at + w), stepAu = maxStep (au.y, au.at - w, au.at + w),
+                         stepLever = maxStep (lever.y, lever.at - w, lever.at + w);
+            const auto rate = String ((int) fs) + " Hz";
+            say ("    " + rate + ": largest step within 40 ms of the switch: the tone " + String (stepTone, 5) + ", Bypass parameter "
+                 + String (stepLever, 5) + ", parameter + reset() " + String (stepAu, 5));
+            check1 ("M20b " + rate + ": Bypass on, then reset(), audio running (an Audio Unit's bypass property): no jump, largest step "
+                        + String (stepAu / stepTone, 2) + " x the tone's own (at most 1.1)", stepAu <= 1.1 * stepTone);
+            check1 ("  ... the same output as the Bypass parameter alone, sample for sample", au.y == lever.y);
+            check1 ("  ... and 50 ms after the switch the output is the input bit for bit", sameFrom (au, au.at + (int) (0.05 * fs)));
+        }
+
+        {
+            const auto quiet = take (48000.0, 512, 0.5, 0.2, true, 2000, true);
+            float peak = 0.0f;
+            for (size_t i = (size_t) quiet.at; i < quiet.y.size(); ++i)
+                peak = jmax (peak, std::abs (quiet.y[i]));
+            check ("M20b audio stopped for 2 s, Bypass on + reset(), then silence in: nothing of the earlier audio (peak)", peak, 0.0f, 0.0f);
+            const auto again = take (48000.0, 512, 0.5, 0.2, true, 2000);
+            check1 ("  ... the tone again: the input bit for bit from the first sample", sameFrom (again, again.at));
+        }
+
+        // where "ran on" ends: half a second more than one block of the size the host announced
+        struct Edge { int blk; uint32 ranOnMs, stoppedMs; };
+        for (const auto& e : { Edge { 512, 400, 600 }, Edge { 32768, 1000, 1300 } })
+        {
+            const auto on = take (48000.0, e.blk, 1.0, 0.5, true, e.ranOnMs);
+            const auto off = take (48000.0, e.blk, 1.0, 0.5, true, e.stoppedMs);
+            check1 ("M20b blocks of " + String (e.blk) + ", the next block " + String (e.ranOnMs) + " ms later (audio ran on): the 20 ms fade",
+                    ! sameFrom (on, on.at) && sameFrom (on, on.at + 2400));
+            check1 ("  ... " + String (e.stoppedMs) + " ms later (audio had stopped): the input bit for bit from the first sample",
+                    sameFrom (off, off.at));
+        }
+
+        {
+            const auto t = take (48000.0, 512, 0.5, 0.2, true, 0, false, true);
+            check1 ("M20b prepareToPlay(), then Bypass on + reset() before any audio: carried out at once (the input from the first sample)",
+                    sameFrom (t, t.at));
+        }
+
+        {
+            // Bypass on and its fade long over: reset() empties the filters (then Bypass off over silence = silence)
+            auto p = std::make_unique<KannaAudioProcessor>();
+            p->setClockForTesting (&testClock);
+            p->setPlayConfigDetails (2, 2, 48000.0, 512);
+            cutSixDb (*p);
+            p->getBypassParameter()->setValueNotifyingHost (1.0f);
+            testNowMs = 2000000;
+            p->prepareToPlay (48000.0, 512);
+            AudioBuffer<float> buf (2, 512);
+            MidiBuffer midi;
+            auto run = [&] (int blocks, bool silent, float& peak)
+            {
+                for (int k = 0; k < blocks; ++k)
+                {
+                    testNowMs += 11;
+                    for (int c = 0; c < 2; ++c)
+                        for (int i = 0; i < 512; ++i)
+                            buf.setSample (c, i, silent ? 0.0f : tone (48000.0, k * 512 + i));
+                    p->processBlock (buf, midi);
+                    peak = jmax (peak, buf.getMagnitude (0, 512));
+                }
+            };
+            float peak = 0.0f;
+            run (50, false, peak);
+            p->reset();
+            peak = 0.0f;
+            run (1, true, peak);
+            p->getBypassParameter()->setValueNotifyingHost (0.0f);
+            run (20, true, peak);
+            check1 ("M20b reset() with Bypass on and settled: carried out (Bypass off afterwards, silence in: peak "
+                        + String::formatted ("%.3g", (double) peak) + ", want 0)", peak == 0.0f);
+        }
     }
 
     say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");

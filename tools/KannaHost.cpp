@@ -11,6 +11,9 @@
 //   --double              64-bit processing
 //   --change T Name=V     set a parameter T seconds into the file (on a block boundary)
 //   --ramp Name A B T0 T1 automate a parameter from normalised A to B between T0 and T1 seconds (one step per block)
+//   --host-bypass T       from T seconds on (on a block boundary) the host's own bypass: processBlockBypassed(). JUCE's
+//                         VST3 hosting sets the plug-in's bypass parameter with it, its Audio Unit hosting the Audio
+//                         Unit's bypass property
 //   --state               save the state, load it into a second instance, compare the parameters
 //   --editor              open the plug-in's editor off-screen for a moment with audio running
 // Each job prints one line "RESULT key=value ..." that the measurement script reads.
@@ -47,6 +50,7 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
     const String inPath (a[0]), outPath (a[1]);
     int block = 512;
     bool randomBlocks = false, stateTest = false, useDouble = false, editorTest = false;
+    double hostBypassAt = -1.0;
     StringPairArray params;
     Array<Change> changes;
     Array<Ramp> ramps;
@@ -58,6 +62,7 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
         else if (s == "--double")                      useDouble = true;
         else if (s == "--state")                       stateTest = true;
         else if (s == "--editor")                      editorTest = true;
+        else if (s == "--host-bypass" && i + 1 < a.size()) hostBypassAt = a[++i].getDoubleValue();
         else if (s == "--change" && i + 2 < a.size())
         {
             Change c;
@@ -143,14 +148,21 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
         for (const auto& c : changes)       // a change lands exactly on a block boundary
             if (! c.done)
                 n = jmin (n, jmax (1, (int) std::lround (c.t * sr) - pos));
+        const int hostBypassFrom = hostBypassAt >= 0.0 ? (int) std::lround (hostBypassAt * sr) : len;
+        if (pos < hostBypassFrom)
+            n = jmin (n, hostBypassFrom - pos);
         n = jmin (n, len - pos);
+        const bool hostBypass = pos >= hostBypassFrom;
         if (dbl)
         {
             bufD.setSize (nCh, n, false, false, true);
             for (int c = 0; c < nCh; ++c)
                 for (int i = 0; i < n; ++i)
                     bufD.setSample (c, i, (double) in.getSample (c, pos + i));
-            inst->processBlock (bufD, midi);
+            if (hostBypass)
+                inst->processBlockBypassed (bufD, midi);
+            else
+                inst->processBlock (bufD, midi);
             for (int c = 0; c < nCh; ++c)
                 for (int i = 0; i < n; ++i)
                     out.setSample (c, pos + i, (float) bufD.getSample (c, i));
@@ -160,7 +172,10 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
             bufF.setSize (nCh, n, false, false, true);
             for (int c = 0; c < nCh; ++c)
                 bufF.copyFrom (c, 0, in, c, pos, n);
-            inst->processBlock (bufF, midi);
+            if (hostBypass)
+                inst->processBlockBypassed (bufF, midi);
+            else
+                inst->processBlock (bufF, midi);
             for (int c = 0; c < nCh; ++c)
                 out.copyFrom (c, pos, bufF, c, 0, n);
         }

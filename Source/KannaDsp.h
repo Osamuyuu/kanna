@@ -40,6 +40,8 @@ public:
     /** True when the output of the next block is the input, bit for bit, whatever its length:
         no cut anywhere (and long enough for every tail to be gone), Output at exactly 0 dB, no bypass fade. */
     bool isTransparent() const noexcept;
+    /** True when the output is the bypassed input in full: Bypass is on and its fade is over. */
+    bool isFullyBypassed() const noexcept    { return ! sBypass.isSmoothing() && sBypass.getCurrentValue() >= 1.0; }
     /** Keeps the meters going for a block that was passed through untouched. */
     void passedThrough (double sumOfSquares, int numSamples) noexcept;
 

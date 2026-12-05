@@ -670,7 +670,7 @@ def m13_m14():
     analyses.append(go)
 
 
-# ---------------------------------------------------------------- M17 frequency switch, M18 zipper, M20 bypass, M21 back to no cut
+# ---------------------------------------------------------------- M17 frequency switch, M18 zipper, M20 / M20b bypass, M21 back to no cut
 def m17_m18_m20_m21():
     sw = []
     for fs in RATES:
@@ -683,6 +683,10 @@ def m17_m18_m20_m21():
                         ("--block", 64, "--ramp", "Mid Cut Amount", 0, 1, 1.0, 1.05))) for fs in RATES]
     byp = [(fs, render(f"m20_{fs}", sine(fs, 300, 2.0, 0.25), fs, params(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0)),
                        ("--change", 1.0, "Bypass=@1"))) for fs in RATES]
+    # the same switch made by the host's own bypass (processBlockBypassed): JUCE's VST3 hosting sets the bypass
+    # parameter, its Audio Unit hosting the Audio Unit's bypass property, on which JUCE's wrapper also calls reset()
+    host_byp = [(fs, render(f"m20b_{fs}", sine(fs, 300, 2.0, 0.25), fs, params(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0)),
+                            ("--host-bypass", 1.0))) for fs in RATES]
     back = []
     for fs in RATES:
         x = noise(fs, 2.0, 0.1, seed=3)
@@ -717,6 +721,13 @@ def m17_m18_m20_m21():
             click = max(click, db(rms(above(y, fs, 3000)[int(0.5 * fs):]) / rms(y)))
         check("M20 Bypass: 50 ms after switching it on the output is the input bit for bit", same)
         check("M20 ... and the switch makes no click (energy above 3 kHz under -80 dB, 300 Hz tone)", click <= -80.0, f"{click:.1f} dB")
+        same, click = True, -300.0
+        for fs, k in host_byp:
+            x, y = inp(k)[:, 0], out(k)[:, 0]
+            same = same and np.array_equal(x[int(1.05 * fs):], y[int(1.05 * fs):]) and not np.array_equal(x[:fs], y[:fs])
+            click = max(click, db(rms(above(y, fs, 3000)[int(0.5 * fs):]) / rms(y)))
+        check("M20b the host's own bypass (processBlockBypassed): 50 ms after switching it on the output is the input bit for bit", same)
+        check("M20b ... and no click (energy above 3 kHz under -80 dB, 300 Hz tone)", click <= -80.0, f"{click:.1f} dB")
         same = all(np.array_equal(inp(k)[int(1.3 * fs):], out(k)[int(1.3 * fs):]) and not np.array_equal(inp(k)[:fs], out(k)[:fs]) for fs, k in back)
         check("M21 all cuts back to 0 (Harmonics 200 %): 300 ms later the output is the input bit for bit", same)
     analyses.append(go)

@@ -84,12 +84,6 @@ jobs:
           path: ui_mac_*.png
           if-no-files-found: ignore
 
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/Kanna-mac.zip
-
   windows:
     runs-on: windows-2022
     steps:
@@ -119,6 +113,9 @@ jobs:
       - name: UI test again with a 5 ms settle (nothing may depend on timers having fired)
         run: build/KannaUiShot_artefacts/Release/KannaUiShot.exe ui_win_fast 5
 
+      - name: Installer scripts (on copies that install into a temp folder)
+        run: python tests/check_install_bat.py
+
       - name: Name check (files and commit messages)
         shell: bash
         run: bash tests/name_check.sh
@@ -143,14 +140,35 @@ jobs:
           path: ui_win_*.png
           if-no-files-found: ignore
 
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/Kanna-windows.zip
-
-  # On a version tag, once both zips are on the release: the README's one-line macOS install on a clean Mac.
-  verify-mac-install:
+  # One release with both zips, made only after both platforms have built and passed their tests.
+  # (When each job attached its own zip, the first job to finish created the release - published and the
+  # latest, the defaults of the action and of GitHub's API - so until the other job was done, or for good if
+  # it failed, the latest release could lack Kanna-mac.zip, which install-mac.sh downloads.)
+  release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [ mac, windows ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Kanna-mac
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Kanna-windows
+          path: dist
+
+      - name: Attach to release
+        uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          files: |
+            dist/Kanna-mac.zip
+            dist/Kanna-windows.zip
+
+  # On a version tag, once the release with both zips is out: the README's one-line macOS install on a clean Mac.
+  verify-mac-install:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release
     uses: ./.github/workflows/verify-mac-install.yml

@@ -50,5 +50,7 @@ Kanna v1.0.0 — 컷 전용 EQ (VST3, Windows 64bit)
 ■ 문제 해결
   목록에 안 보임      DAW를 완전히 껐다 켜고 플러그인 다시 검색. 설치 위치: C:\Program Files\Common Files\VST3\Kanna.vst3
   설치.bat이 실패      압축을 푼 폴더 안에서 실행했는지 확인 (Kanna.vst3 폴더가 설치.bat 옆에 있어야 함)
+  설치.bat이 "in use"  Kanna를 불러온 DAW를 끄고 다시 실행 (DAW가 쓰고 있는 동안은 파일을 바꿀 수 없음.
+                       제거.bat의 "Could not remove"도 같음)
   글자가 작거나 큼    톱니바퀴 → UI Scale에서 화면 배율 변경
   배음이 너무 많거나 탁함  HARMONICS를 낮춤 (0 %면 컷만 남음)

@@ -50,12 +50,16 @@ void KannaAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     engine.prepare (sampleRate, numCh, maxBlock);
     engine.reset (readParams());
     resetPending.store (false);
+    audioSinceReset = false;
+    // half a second more than the longest block the host said it would send (see processAny)
+    stoppedAfterMs = 500 + (juce::uint32) std::ceil (1000.0 * maxBlock / sampleRate);
     setLatencySamples (0);
     publishMeters();
 }
 
 // Hosts call this to say "what comes next has nothing to do with what came before" (AU Reset, VST3 when
-// processing stops). The filters are emptied by the audio thread before its next block.
+// processing stops). The filters are emptied by the audio thread before its next block (one exception: see
+// processAny).
 void KannaAudioProcessor::reset()
 {
     resetPending.store (true);
@@ -84,7 +88,21 @@ void KannaAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
         return;
 
     if (resetPending.exchange (false))
-        engine.reset (readParams());
+    {
+        // JUCE's Audio Unit wrapper also calls reset() when the host switches Bypass on through the Audio Unit's
+        // bypass property, whether or not audio is running at that moment. While it runs, emptying the filters
+        // and jumping to the input would replace the 20 ms fade with a step. So with Bypass on, its fade not over
+        // and audio processed since the filters were last emptied, a block that follows the last one without a
+        // pause (the audio ran on) changes nothing, and the fade goes on as it does for the parameter. After a
+        // pause of stoppedAfterMs or more the audio had stopped, and everything is emptied as usual.
+        const auto p = readParams();
+        const bool ranOn = audioSinceReset && nowMs() - lastBlockMs < stoppedAfterMs;
+        if (! (p.bypass && ! engine.isFullyBypassed() && ranOn))
+        {
+            engine.reset (p);
+            audioSinceReset = false;
+        }
+    }
     engine.setParams (readParams());
 
     if (engine.isTransparent())
@@ -98,8 +116,7 @@ void KannaAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
                 sum += (double) x[i] * (double) x[i];
         }
         engine.passedThrough (sum, n);
-        publishMeters();
-        blockCount.fetch_add (1);
+        blockDone();
         return;
     }
 
@@ -130,7 +147,14 @@ void KannaAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
                 dst[k] = (Float) io[c][k];
         }
     }
+    blockDone();
+}
+
+void KannaAudioProcessor::blockDone() noexcept
+{
     publishMeters();
+    lastBlockMs = nowMs();
+    audioSinceReset = true;
     blockCount.fetch_add (1);
 }
 

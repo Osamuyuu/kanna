@@ -48,6 +48,10 @@ public:
     void undo();
     void redo();
 
+    // Tests only: replaces the millisecond clock that tells audio that ran on from audio that had stopped
+    // (see reset()). Set it before the processor is used.
+    void setClockForTesting (juce::uint32 (*clock)()) noexcept { testClock = clock; }
+
     juce::UndoManager undoManager;
     juce::AudioProcessorValueTreeState apvts;
 
@@ -61,12 +65,20 @@ private:
     template <typename Float> void processAny (juce::AudioBuffer<Float>&);
     kanna::EngineParams readParams() const noexcept;
     void publishMeters() noexcept;
+    void blockDone() noexcept;          // the end of every block that reached the engine
 
     kanna::Engine engine;
     std::vector<double> work[kanna::kMaxChannels];
     int numCh = 2;
     std::atomic<bool> resetPending { false };
     int userActions = 0;
+
+    // reset() during the fade to Bypass (see processAny); audio thread and prepareToPlay() only
+    juce::uint32 nowMs() const noexcept { return testClock != nullptr ? testClock() : juce::Time::getMillisecondCounter(); }
+    juce::uint32 (*testClock)() = nullptr;
+    juce::uint32 lastBlockMs = 0;           // when the last block ended
+    juce::uint32 stoppedAfterMs = 500;      // a pause this long or longer between two blocks: the audio had stopped
+    bool audioSinceReset = false;           // a block has been processed since the filters were last emptied
 
     std::atomic<float>* rawFreq[kanna::kNumBands] {};
     std::atomic<float>* rawCut[kanna::kNumBands] {};
