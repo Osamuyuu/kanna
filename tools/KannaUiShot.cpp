@@ -1,6 +1,7 @@
 // Renders the real Kanna editor (same sources as the plug-in) to PNG while feeding audio, and runs
 // interaction tests on it, so the GUI can be checked without a DAW or a window.
 // usage: KannaUiShot out_prefix [settle ms]
+// exit code 0 = every check passed and every PNG was written (and read back)
 // The tests compare geometry and order, not pixels (fonts and anti-aliasing differ between systems).
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -25,14 +26,40 @@ static Image snapshot (Component& c)
     return c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
 }
 
-static void savePng (Component& c, const File& f)
+// Writes the component as a PNG and reads the file back. False, with the reason in 'error', when that did not
+// work (a folder that does not exist, no rights, a full disk); the caller counts it as a failed check.
+static bool savePng (Component& c, const File& f, String& error)
 {
     const auto img = snapshot (c);
-    f.deleteFile();
-    FileOutputStream os (f);
-    PNGImageFormat png;
-    png.writeImageToStream (img, os);
-    say ("wrote " + f.getFullPathName() + " (" + String (img.getWidth()) + "x" + String (img.getHeight()) + ")");
+    {
+        FileOutputStream os (f);
+        if (! os.openedOk())
+        {
+            error = "cannot open the file: " + os.getStatus().getErrorMessage().trim();
+            return false;
+        }
+        os.setPosition (0);
+        if (const auto r = os.truncate(); r.failed())
+        {
+            error = "cannot empty the old file: " + r.getErrorMessage().trim();
+            return false;
+        }
+        PNGImageFormat png;
+        const bool written = png.writeImageToStream (img, os);
+        os.flush();
+        if (! written || os.getStatus().failed())
+        {
+            error = "writing failed: " + (os.getStatus().failed() ? os.getStatus().getErrorMessage().trim() : String ("PNG encoder"));
+            return false;
+        }
+    }
+    const auto back = ImageFileFormat::loadFrom (f);
+    if (back.getWidth() != img.getWidth() || back.getHeight() != img.getHeight())
+    {
+        error = "the file does not read back as a " + String (img.getWidth()) + "x" + String (img.getHeight()) + " image";
+        return false;
+    }
+    return true;
 }
 
 // Voice-like test signal: harmonic source with a gliding pitch, syllable envelope, a little noise.
@@ -180,6 +207,19 @@ int main (int argc, char* argv[])
         say (String (ok ? "  PASS " : "  FAIL ") + what + ": got " + String (got, 3) + ", want " + String (want, 3));
     };
     auto check1 = [&] (const String& what, bool ok) { check (what, ok ? 1.0f : 0.0f, 1.0f, 0.0f); };
+    // a screenshot that could not be written counts as a failed check (and so sets the exit code)
+    auto shot = [&] (const String& suffix)
+    {
+        const File f (prefix + suffix);
+        String error;
+        if (savePng (*ed, f, error))
+            say ("wrote " + f.getFullPathName() + " (" + String (ed->getWidth()) + "x" + String (ed->getHeight()) + ")");
+        else
+        {
+            ++fails;
+            say ("  FAIL could not write " + f.getFullPathName() + ": " + error);
+        }
+    };
     auto sameColour = [] (Colour a, Colour b)
     {
         return std::abs ((int) a.getRed() - (int) b.getRed()) <= 2 && std::abs ((int) a.getGreen() - (int) b.getGreen()) <= 2
@@ -833,8 +873,17 @@ int main (int argc, char* argv[])
         const auto hint = view->hintFor (&view->meter);
         say ("    meter hint: " + hint);
         check1 ("U13 the meter's hint carries the reading in dB and %", hint.contains (" dB (") && hint.endsWith (" %)"));
+        // the reading is the added harmonics against the output (what Widgets.cpp computes), and the hint says so
+        const String underOut (proc->harmTotalDb.load() - proc->outDb.load(), 1);
+        check1 ("U13 ... the reading is the harmonics against the output (" + underOut + " dB), and the hint says it is relative to the output",
+                hint.contains (ko (u8"출력 대비")) && ! hint.contains (ko (u8"원음")) && hint.contains (": " + underOut + " dB ("));
     }
-    savePng (*ed, File (prefix + "_sakura.png"));
+    shot ("_sakura.png");
+    {
+        String error;
+        const bool wrote = savePng (*ed, testRoot.getChildFile ("no such folder").getChildFile ("x.png"), error);
+        check1 ("a screenshot that cannot be written is reported, not counted as written (" + error + ")", ! wrote && error.isNotEmpty());
+    }
 
     // ================================================================ U2 nothing squeezed, nothing cut off, nothing small
     {
@@ -869,7 +918,8 @@ int main (int argc, char* argv[])
         };
         check1 ("U2 value boxes hold their longest text", fits (view->low.value, "-12.0 dB") && fits (view->harmValue, "200.0 %")
                                                            && fits (view->outputValue, "+12.0 dB"));
-        StringArray hints { MainView::defaultHint(), ko (u8"HARMONICS — 원음 대비 더해진 배음: -59.9 dB (0.10 %)") };
+        StringArray hints { MainView::defaultHint(),
+                            view->hintFor (&view->meter).upToFirstOccurrenceOf (": ", true, false) + "-59.9 dB (0.10 %)" };
         std::function<void (Component&)> gather = [&] (Component& c)
         {
             if (c.getProperties().contains ("hint"))
@@ -925,8 +975,8 @@ int main (int argc, char* argv[])
             check1 ("U9 scale " + String (roundToInt (kScales[i] * 100.0f)) + " %: " + String (sizes[i][0]) + " x " + String (sizes[i][1]),
                     ed->getWidth() == sizes[i][0] && ed->getHeight() == sizes[i][1] && img.getWidth() == sizes[i][0] && img.getHeight() == sizes[i][1]);
             check ("  the same proportions (width / height)", (float) ed->getWidth() / (float) ed->getHeight(), 2.16f, 0.001f);
-            if (i == 0) savePng (*ed, File (prefix + "_sakura_75.png"));
-            if (i == 4) savePng (*ed, File (prefix + "_sakura_200.png"));
+            if (i == 0) shot ("_sakura_75.png");
+            if (i == 4) shot ("_sakura_200.png");
         }
         {
             juce::SharedResourcePointer<ThemeManager> tm;
@@ -941,13 +991,13 @@ int main (int argc, char* argv[])
         check1 ("U9 Dark is saved", ThemeManager::loadSaved() == ThemeId::Dark);
         runAudio (2.0);
         view->runTimerNow();
-        savePng (*ed, File (prefix + "_dark.png"));
+        shot ("_dark.png");
         view->settingsMenuChosen (10);
         settle();
-        savePng (*ed, File (prefix + "_dark_75.png"));
+        shot ("_dark_75.png");
         view->settingsMenuChosen (14);
         settle();
-        savePng (*ed, File (prefix + "_dark_200.png"));
+        shot ("_dark_200.png");
 
         // a new window comes up as it was left: Dark, 200 %
         edOwner.reset();
@@ -1071,6 +1121,10 @@ int main (int argc, char* argv[])
         check ("tail reported (s)", (float) fresh->getTailLengthSeconds(), 0.05f, 1.0e-6f);
         check1 ("double precision offered", fresh->supportsDoublePrecisionProcessing());
         check1 ("the host's bypass is the Bypass parameter", fresh->getBypassParameter() == fresh->apvts.getParameter (pid::bypass));
+        // no presets; the one program a host can list (an Audio Unit lists it as a factory preset, and JUCE's wrapper
+        // would call an empty name "Untitled") is called None
+        check1 ("one program, named None (got " + String (fresh->getNumPrograms()) + ", \"" + fresh->getProgramName (0) + "\")",
+                fresh->getNumPrograms() == 1 && fresh->getProgramName (0) == "None" && fresh->getCurrentProgram() == 0);
     }
 
     // ================================================================ M20b the host's bypass through the Audio Unit
@@ -1095,9 +1149,10 @@ int main (int argc, char* argv[])
         // A 300 Hz tone, amplitude 0.25, in blocks of blk. At preS seconds (on a block boundary) Bypass goes on,
         // with reset() right after it when withReset; the block after that comes gapMs after the one before
         // (0 = one block's time, as while audio runs). reprepare: prepareToPlay() again just before (no audio since).
-        // silence: the input is silence from the switch on.
+        // silence: the input is silence from the switch on. resetBefore: reset() also before Bypass goes on, while
+        // it is still off (as from a VST3 host's setProcessing (false)).
         auto take = [&] (double fs, int blk, double preS, double postS, bool withReset, uint32 gapMs,
-                         bool silence = false, bool reprepare = false)
+                         bool silence = false, bool reprepare = false, bool resetBefore = false)
         {
             Take t;
             const int len = (int) std::lround ((preS + postS) * fs);
@@ -1120,6 +1175,8 @@ int main (int argc, char* argv[])
                 {
                     if (reprepare)
                         p->prepareToPlay (fs, blk);
+                    if (resetBefore)
+                        p->reset();
                     p->getBypassParameter()->setValueNotifyingHost (1.0f);
                     if (withReset)
                         p->reset();
@@ -1193,6 +1250,27 @@ int main (int argc, char* argv[])
                     ! sameFrom (on, on.at) && sameFrom (on, on.at + 2400));
             check1 ("  ... " + String (e.stoppedMs) + " ms later (audio had stopped): the input bit for bit from the first sample",
                     sameFrom (off, off.at));
+        }
+
+        // reset() while Bypass is still off (JUCE's VST3 wrapper calls it from setProcessing (false)), and Bypass goes
+        // on before the audio comes back (the lever, or automation where playback starts again). That reset() is
+        // carried out however soon the next block comes, also when the Audio Unit wrapper's reset() follows the
+        // switch: nothing of the earlier audio, the input from the first sample.
+        {
+            struct Stop { int blk; uint32 gapMs; bool resetAgain; };
+            for (const auto& s : { Stop { 512, 300, false }, Stop { 512, 0, false }, Stop { 65536, 1500, false }, Stop { 512, 300, true } })
+            {
+                const auto quiet = take (48000.0, s.blk, 1.0, 0.3, s.resetAgain, s.gapMs, true, false, true);
+                float peak = 0.0f;
+                for (size_t i = (size_t) quiet.at; i < quiet.y.size(); ++i)
+                    peak = jmax (peak, std::abs (quiet.y[i]));
+                const auto tone = take (48000.0, s.blk, 1.0, 0.3, s.resetAgain, s.gapMs, false, false, true);
+                check1 ("M20b reset() with Bypass off, then Bypass on" + String (s.resetAgain ? " and reset() again" : "") + ", blocks of "
+                            + String (s.blk) + ", the next block " + (s.gapMs > 0 ? String (s.gapMs) + " ms later" : String ("at once"))
+                            + ": nothing of the earlier audio (silence in: peak " + String::formatted ("%.3g", (double) peak)
+                            + ", want 0) and the input bit for bit from the first sample",
+                        peak == 0.0f && sameFrom (tone, tone.at));
+            }
         }
 
         {

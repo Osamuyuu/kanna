@@ -781,6 +781,10 @@ def m19_to_m27():
             check("M26 parameter names as the host sees them (Audio Unit: any order)", sorted(got.split("|")) == sorted(want.split("|")), got)
         else:
             check("M26 parameter names as the host sees them, in the order they were declared", got == want, got)
+        # no presets: the one program a host can list (an Audio Unit as a factory preset; JUCE's Audio Unit wrapper
+        # would name an empty one "Untitled") is called None
+        check("M26 presets the plug-in reports to the host: one, named None" + (" (Audio Unit factory presets)" if IS_AU else " (VST3 program list)"),
+              r.get("programs") == "1:None", r.get("programs", "?"))
         check("M2 tail length reported to the host: 0.05 s", r.get("tail") == "0.05" or r.get("tail") == "0.050", r.get("tail", "?"))
         silent = db(np.max(np.abs(out(k_lr)[:, 1])))
         check("M27 a tone on the left only: the right output stays silent", silent <= -140.0, f"{silent:.1f} dBFS")

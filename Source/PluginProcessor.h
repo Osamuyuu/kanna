@@ -29,10 +29,12 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.05; }
 
+    // No presets. Hosts are given one program, and it has a name: an Audio Unit lists it as a factory preset, and
+    // JUCE's Audio Unit wrapper would show an empty name as "Untitled".
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
-    const juce::String getProgramName (int) override { return {}; }
+    const juce::String getProgramName (int) override { return "None"; }
     void changeProgramName (int, const juce::String&) override {}
 
     void getStateInformation (juce::MemoryBlock& destData) override;
@@ -70,7 +72,9 @@ private:
     kanna::Engine engine;
     std::vector<double> work[kanna::kMaxChannels];
     int numCh = 2;
-    std::atomic<bool> resetPending { false };
+    // reset() calls not yet carried out, by what Bypass was at the call (see reset() and processAny)
+    static constexpr int kResetWithBypassOn = 1, kResetWithBypassOff = 2;
+    std::atomic<int> resetRequests { 0 };
     int userActions = 0;
 
     // reset() during the fade to Bypass (see processAny); audio thread and prepareToPlay() only

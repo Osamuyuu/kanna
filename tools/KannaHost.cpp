@@ -20,6 +20,9 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <pluginterfaces/vst/ivstcomponent.h>
+#include <pluginterfaces/vst/ivstunits.h>
+
 #include <cmath>
 #include <iostream>
 #include <random>
@@ -27,6 +30,42 @@
 using namespace juce;
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
+
+// The programs (presets) the plug-in offers a host, as "count:name|name...". An Audio Unit: its factory presets, which
+// JUCE's Audio Unit hosting lists. A VST3: the program lists of its unit info, asked directly, because JUCE's VST3
+// hosting lists programs only for a plug-in with a program-change parameter (JUCE's wrapper makes one for two programs
+// or more).
+static String programList (AudioPluginInstance& inst)
+{
+    StringArray names;
+    if (auto* client = inst.getVST3Client())
+    {
+        Steinberg::Vst::IUnitInfo* units = nullptr;
+        if (auto* component = client->getIComponentPtr())
+            if (component->queryInterface (Steinberg::Vst::IUnitInfo_iid, (void**) &units) == Steinberg::kResultOk && units != nullptr)
+            {
+                for (Steinberg::int32 l = 0; l < units->getProgramListCount(); ++l)
+                {
+                    Steinberg::Vst::ProgramListInfo list {};
+                    if (units->getProgramListInfo (l, list) != Steinberg::kResultOk)
+                        continue;
+                    for (Steinberg::int32 k = 0; k < list.programCount; ++k)
+                    {
+                        Steinberg::Vst::String128 name {};
+                        if (units->getProgramName (list.id, k, name) == Steinberg::kResultOk)
+                            names.add (String (CharPointer_UTF16 (reinterpret_cast<const CharPointer_UTF16::CharType*> (name))));
+                    }
+                }
+                units->release();
+            }
+    }
+    else
+    {
+        for (int i = 0; i < inst.getNumPrograms(); ++i)
+            names.add (inst.getProgramName (i));
+    }
+    return String (names.size()) + ":" + names.joinIntoString ("|");
+}
 
 struct Change { double t = 0.0; String name, value; bool done = false; };
 struct Ramp { String name; float a = 0.0f, b = 0.0f; double t0 = 0.0, t1 = 0.0; };
@@ -270,6 +309,7 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
          + " xrt=" + String (len / sr * 1000.0 / ms, 1) + " statemism=" + String (mism)
          + " nparams=" + String (inst->getParameters().size()) + " double=" + String (dbl ? 1 : 0)
          + " tail=" + String (inst->getTailLengthSeconds(), 3)
+         + " programs=" + programList (*inst).replaceCharacter (' ', '_')
          + " names=" + names.replaceCharacter (' ', '_'));
     inst->releaseResources();
     return 0;

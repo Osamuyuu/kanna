@@ -49,7 +49,7 @@ void KannaAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         w.assign ((size_t) maxBlock, 0.0);
     engine.prepare (sampleRate, numCh, maxBlock);
     engine.reset (readParams());
-    resetPending.store (false);
+    resetRequests.store (0);
     audioSinceReset = false;
     // half a second more than the longest block the host said it would send (see processAny)
     stoppedAfterMs = 500 + (juce::uint32) std::ceil (1000.0 * maxBlock / sampleRate);
@@ -58,11 +58,12 @@ void KannaAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 }
 
 // Hosts call this to say "what comes next has nothing to do with what came before" (AU Reset, VST3 when
-// processing stops). The filters are emptied by the audio thread before its next block (one exception: see
-// processAny).
+// processing stops). The filters are emptied by the audio thread before its next block. What Bypass is at the
+// moment of the call goes with the request: a reset() made with Bypass already on is the one exception (see
+// processAny), one made with Bypass off is always carried out.
 void KannaAudioProcessor::reset()
 {
-    resetPending.store (true);
+    resetRequests.fetch_or (rawBypass->load() > 0.5f ? kResetWithBypassOn : kResetWithBypassOff);
 }
 
 void KannaAudioProcessor::publishMeters() noexcept
@@ -87,17 +88,22 @@ void KannaAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
     if (work[0].empty())        // not prepared: the input goes through as it is
         return;
 
-    if (resetPending.exchange (false))
+    if (const int requests = resetRequests.exchange (0); requests != 0)
     {
         // JUCE's Audio Unit wrapper also calls reset() when the host switches Bypass on through the Audio Unit's
-        // bypass property, whether or not audio is running at that moment. While it runs, emptying the filters
-        // and jumping to the input would replace the 20 ms fade with a step. So with Bypass on, its fade not over
-        // and audio processed since the filters were last emptied, a block that follows the last one without a
-        // pause (the audio ran on) changes nothing, and the fade goes on as it does for the parameter. After a
-        // pause of stoppedAfterMs or more the audio had stopped, and everything is emptied as usual.
+        // bypass property: it sets the parameter first, then calls reset(), whether or not audio is running at that
+        // moment. While it runs, emptying the filters and jumping to the input would replace the 20 ms fade with a
+        // step. So when every reset() since the last block was made with Bypass already on, and Bypass is still on,
+        // its fade not over and audio processed since the filters were last emptied, a block that follows the last
+        // one without a pause (the audio ran on) changes nothing, and the fade goes on as it does for the
+        // parameter. After a pause of stoppedAfterMs or more the audio had stopped, and everything is emptied as
+        // usual. A reset() made with Bypass off is always carried out, even when Bypass has been switched on since
+        // (JUCE's VST3 wrapper calls reset() from setProcessing (false); Bypass may go on before processing starts
+        // again).
         const auto p = readParams();
         const bool ranOn = audioSinceReset && nowMs() - lastBlockMs < stoppedAfterMs;
-        if (! (p.bypass && ! engine.isFullyBypassed() && ranOn))
+        const bool keepFade = requests == kResetWithBypassOn && p.bypass && ! engine.isFullyBypassed() && ranOn;
+        if (! keepFade)
         {
             engine.reset (p);
             audioSinceReset = false;

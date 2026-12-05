@@ -248,8 +248,8 @@ juce::String MainView::hintFor (juce::Component* c) const
     {
         if (x == &meter)
         {
-            // the meter's hint carries its reading
-            auto text = ko (u8"HARMONICS — 원음 대비 더해진 배음: ");
+            // the meter's hint carries its reading: the added harmonics against the output (NeedleMeter::setLevels)
+            auto text = ko (u8"HARMONICS — 출력 대비 더해진 배음: ");
             if (! meter.hasReading())
                 return text + ko (u8"없음");
             const float db = meter.getRatioDb();
