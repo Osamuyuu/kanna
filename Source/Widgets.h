@@ -1,0 +1,170 @@
+#pragma once
+
+#include <functional>
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include "Faceplate.h"
+
+namespace kanna
+{
+
+/** How a control tells the editor about an edit that no mouse click frames (typed value, wheel), so that it
+    becomes one undo step. */
+struct EditHooks
+{
+    std::function<void()> begin, end;                   // begin(); change the parameter; end();
+    std::function<void (juce::Component*)> wheel;       // before a wheel step on that control; then end()
+};
+
+/** Repaints a moving part of the panel and counts it (the UI test checks that nothing is redrawn at rest). */
+void redraw (juce::Component&);
+int getRedrawCount() noexcept;
+
+//==============================================================================
+/** CUT, HARMONICS and OUTPUT: a pointer knob. Drag, wheel, double-click = default. */
+class PointerKnob : public juce::Slider
+{
+public:
+    PointerKnob (juce::AudioProcessorValueTreeState&, const juce::String& paramID, float headRadius, EditHooks&);
+    ~PointerKnob() override;
+
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
+    float getPointerAngle();
+
+private:
+    juce::RangedAudioParameter* param = nullptr;
+    EditHooks& hooks;
+    bool dragging = false;
+    std::unique_ptr<juce::SliderParameterAttachment> attachment;
+};
+
+/** The number under a knob; double-click to type a value (Enter = apply, Esc = cancel). */
+class ValueBox : public juce::Label
+{
+public:
+    ValueBox (juce::AudioProcessorValueTreeState&, const juce::String& paramID, EditHooks&);
+    void applyThemeColours();
+    juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+
+private:
+    void refresh();
+
+    juce::RangedAudioParameter* param = nullptr;
+    EditHooks& hooks;
+    juce::ParameterAttachment attachment;
+};
+
+/** Frequency selector: a pointer knob with two or three stops. Click a number = that position, click the
+    knob = next (Shift = previous), drag up / down or wheel = one position per 24 px / notch, double-click = default. */
+class StepSelector : public juce::Component
+{
+public:
+    StepSelector (juce::AudioProcessorValueTreeState&, int band, EditHooks&);
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+    void tick (float dtSeconds);
+    void setAnimationForTesting (bool shouldAnimate);
+
+    int getIndex() const noexcept { return index; }
+    int getNumPositions() const noexcept { return numPositions; }
+    float getShownAngleDeg() const noexcept { return shownDeg; }
+    juce::Point<float> knobCentre() const;                 // in this component
+    juce::Point<float> numberCentre (int position) const;
+
+    static constexpr float kDragPixelsPerStep = 24.0f;
+
+private:
+    void setIndex (int newIndex);
+    void shown (float value);
+
+    juce::RangedAudioParameter* param = nullptr;
+    EditHooks& hooks;
+    int band = 0, numPositions = 3, index = 0, downIndex = 0;
+    float shownDeg = 0.0f, speedDegPerS = 0.0f;
+    bool animate = true, moved = false;
+    juce::ParameterAttachment attachment;
+};
+
+/** The small curve next to a band's name: the shape of the selected position (shelf or bell). */
+class CurveGlyph : public juce::Component
+{
+public:
+    CurveGlyph (juce::AudioProcessorValueTreeState&, int band);
+    void paint (juce::Graphics&) override;
+    int getKind() const noexcept { return kind; }      // 0 low shelf, 1 bell, 2 high shelf
+
+private:
+    int band = 0, kind = 1;
+    juce::ParameterAttachment attachment;
+};
+
+/** A band's jewel lamp: dim when the band cuts, brighter with the harmonics it adds, off at 0 dB. */
+class JewelLamp : public juce::Component
+{
+public:
+    void paint (juce::Graphics&) override;
+    void setState (float cutDb, float harmDb, bool bypassed);
+    void tick (float dtSeconds);
+    float getBrightness() const noexcept { return brightness; }
+    void setBrightnessForTesting (float b) { brightness = target = b; repaint(); }
+
+    static float targetFor (float cutDb, float harmDb, bool bypassed) noexcept;
+
+private:
+    float brightness = 0.0f, target = 0.0f;
+};
+
+/** Needle meter: added harmonics relative to the output, -60 .. -20 dB. Only the needle; the face is on the panel. */
+class NeedleMeter : public juce::Component
+{
+public:
+    void paint (juce::Graphics&) override;
+    void setLevels (float harmTotalDb, float outDb, bool bypassed);
+    void tick (float dtSeconds);
+
+    float getAngleDeg() const noexcept { return angleFor (shown); }
+    bool hasReading() const noexcept { return reading; }
+    float getRatioDb() const noexcept { return ratioDb; }
+    void snapForTesting() { shown = target; repaint(); }
+
+    static float proportionFor (float harmTotalDb, float outDb, bool bypassed) noexcept;
+    static float angleFor (float proportion) noexcept;
+
+private:
+    float shown = 0.0f, target = 0.0f, ratioDb = -120.0f;
+    bool reading = false;
+};
+
+/** IN lever with its lamp: up = in circuit, down = bypassed. */
+class LeverSwitch : public juce::Component
+{
+public:
+    LeverSwitch (juce::AudioProcessorValueTreeState&, const juce::String& paramID);
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    bool isIn() const noexcept { return ! bypassed; }
+    juce::Point<float> leverCentre() const { return { 30.0f, (float) getHeight() * 0.5f }; }
+
+private:
+    bool bypassed = false;
+    juce::ParameterAttachment attachment;
+};
+
+/** Settings (gear) button: theme and UI scale. */
+class GearButton : public juce::Button
+{
+public:
+    GearButton() : juce::Button ("Settings") {}
+    void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
+};
+
+} // namespace kanna

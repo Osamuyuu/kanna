@@ -1,0 +1,348 @@
+#include "PluginEditor.h"
+
+using namespace kanna;
+
+namespace
+{
+    constexpr int kMenuThemeSakura = 1, kMenuThemeDark = 2, kMenuScaleBase = 10;
+
+    juce::Rectangle<int> box (float x, float y, float w, float h)
+    {
+        return juce::Rectangle<float> (x, y, w, h).toNearestInt();
+    }
+}
+
+//==============================================================================
+MainView::Module::Module (KannaAudioProcessor& p, int band, EditHooks& h)
+    : cut (p.apvts, cutId (band), geo::kCutRadius, h),
+      value (p.apvts, cutId (band), h),
+      selector (p.apvts, band, h),
+      glyph (p.apvts, band)
+{
+}
+
+MainView::MainView (KannaAudioProcessor& p)
+    : low (p, Low, hooks), mid (p, Mid, hooks), high (p, High, hooks),
+      harmKnob (p.apvts, pid::harm, geo::kSmallKnobRadius, hooks),
+      outputKnob (p.apvts, pid::output, geo::kSmallKnobRadius, hooks),
+      harmValue (p.apvts, pid::harm, hooks),
+      outputValue (p.apvts, pid::output, hooks),
+      lever (p.apvts, pid::bypass),
+      proc (p)
+{
+    // an edit without a mouse click around it (typed value, wheel) is framed by these
+    hooks.begin = [this] { proc.beginUserAction(); };
+    hooks.end = [this]
+    {
+        proc.endUserAction();
+        refreshUndoButtons();
+    };
+    hooks.wheel = [this] (juce::Component* c)
+    {
+        if (c != wheelTarget || proc.getUserActionCount() != wheelAction)
+        {
+            proc.beginUserAction();
+            wheelTarget = c;
+            wheelAction = proc.getUserActionCount();
+        }
+    };
+
+    for (int b = 0; b < kNumBands; ++b)
+    {
+        auto& m = module (b);
+        for (auto* c : std::initializer_list<juce::Component*> { &m.glyph, &m.lamp, &m.cut, &m.value, &m.selector })
+            addAndMakeVisible (c);
+    }
+    for (auto* c : std::initializer_list<juce::Component*> { &meter, &harmKnob, &outputKnob, &harmValue, &outputValue, &lever,
+                                                              &undoButton, &redoButton, &gearButton, &hintLabel, &versionLabel })
+        addAndMakeVisible (c);
+    meter.setInterceptsMouseClicks (true, false);
+
+    undoButton.onClick = [this]
+    {
+        proc.undo();
+        refreshUndoButtons();
+    };
+    redoButton.onClick = [this]
+    {
+        proc.redo();
+        refreshUndoButtons();
+    };
+    gearButton.onClick = [this]
+    {
+        juce::Component::SafePointer<MainView> safe (this);
+        createSettingsMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&gearButton),
+                                            [safe] (int r) { if (safe != nullptr) safe->settingsMenuChosen (r); });
+    };
+
+    hintLabel.setFont (uiFont (15.0f));
+    hintLabel.setMinimumHorizontalScale (1.0f);
+    hintLabel.setJustificationType (juce::Justification::centredLeft);
+    hintLabel.setInterceptsMouseClicks (false, false);
+    hintLabel.setBorderSize ({ 0, 0, 0, 0 });
+    versionLabel.setFont (uiFont (15.0f));
+    versionLabel.setMinimumHorizontalScale (1.0f);
+    versionLabel.setJustificationType (juce::Justification::centredRight);
+    versionLabel.setInterceptsMouseClicks (false, false);
+    versionLabel.setBorderSize ({ 0, 0, 0, 0 });
+    versionLabel.setText (juce::String (JucePlugin_Name) + " " + JucePlugin_VersionString, juce::dontSendNotification);
+
+    // hint bar texts (the Windows key names; a Mac shows Cmd / Option)
+    const auto fine = ko (u8" (더블클릭 = 0, Ctrl+드래그 = 미세 조절)");
+    const juce::String cutHint[kNumBands] = {
+        ko (u8"LOW CUT — 고른 주파수를 깎는 양. 깎을수록 배음이 더해집니다") + fine,
+        ko (u8"MID CUT — 고른 주파수를 깎는 양. 깎을수록 배음이 더해집니다") + fine,
+        ko (u8"HIGH CUT — 고른 주파수 위를 깎는 양. 깎은 대역 바로 아래 소리로 배음을 만듭니다") + fine };
+    const juce::String selHint[kNumBands] = {
+        ko (u8"LOW 주파수 — 60 Hz(쉘빙) / 250 / 400 Hz. 숫자를 누르거나 노브를 눌러 넘깁니다"),
+        ko (u8"MID 주파수 — 500 / 700 Hz / 1.2 kHz. 숫자를 누르거나 노브를 눌러 넘깁니다"),
+        ko (u8"HIGH 주파수 — 5 kHz / 10 kHz 쉘빙") };
+    for (int b = 0; b < kNumBands; ++b)
+    {
+        auto& m = module (b);
+        setHint (m.cut, cutHint[b]);
+        setHint (m.value, cutHint[b]);
+        setHint (m.selector, selHint[b]);
+        setHint (m.lamp, ko (u8"이 밴드가 만드는 배음의 양. 컷이 0이면 꺼집니다"));
+    }
+    const auto harmHint = ko (u8"HARMONICS — 더해지는 배음의 양. 100 % = 기본, 0 % = 컷만 (더블클릭 = 100 %)");
+    const auto outHint = ko (u8"OUTPUT — 출력 레벨 (더블클릭 = 0 dB)");
+    setHint (harmKnob, harmHint);
+    setHint (harmValue, harmHint);
+    setHint (outputKnob, outHint);
+    setHint (outputValue, outHint);
+    setHint (lever, ko (u8"IN — 내리면 바이패스"));
+    setHint (undoButton, ko (u8"방금 바꾼 것을 되돌립니다"));
+    setHint (redoButton, ko (u8"되돌린 것을 다시 적용합니다"));
+    setHint (gearButton, ko (u8"설정 — 테마(Sakura / Dark), 화면 배율"));
+
+    setSize (geo::kWidth, geo::kHeight);
+    layout();
+
+    theme->addChangeListener (this);
+    lastScale = theme->getScale();
+    addMouseListener (this, true);      // one undo step per click (mouseDown / mouseUp below)
+    applyTheme();
+    refreshUndoButtons();
+    hintLabel.setText (defaultHint(), juce::dontSendNotification);
+    startTimerHz (30);
+}
+
+MainView::~MainView()
+{
+    stopTimer();
+    theme->removeChangeListener (this);
+    removeMouseListener (this);
+}
+
+void MainView::layout()
+{
+    for (int b = 0; b < kNumBands; ++b)
+    {
+        auto& m = module (b);
+        const float cx = geo::moduleCentre (b);
+        m.glyph.setBounds (glyphBounds (b).toNearestInt());
+        m.lamp.setBounds (box (geo::kModuleLeft + geo::kModuleWidth * (float) (b + 1) - geo::kLampInset - 18.0f, geo::kLampY - 18.0f, 36.0f, 36.0f));
+        m.cut.setBounds (box (cx - 58.0f, geo::kCutY - 58.0f, 116.0f, 116.0f));
+        m.value.setBounds (box (cx - geo::kValueWidth * 0.5f, geo::kValueTop, geo::kValueWidth, geo::kValueHeight));
+        m.selector.setBounds (box (cx - 80.0f, geo::kSelectorY - 68.0f, 160.0f, 100.0f));
+    }
+    const auto face = juce::Rectangle<float> (geo::kMeterX, geo::kMeterY, geo::kMeterW, geo::kMeterH).reduced (4.0f);
+    meter.setBounds (face.toNearestInt());
+    harmKnob.setBounds (box (geo::kHarmX - 35.0f, geo::kSmallKnobY - 35.0f, 70.0f, 70.0f));
+    outputKnob.setBounds (box (geo::kOutputX - 35.0f, geo::kSmallKnobY - 35.0f, 70.0f, 70.0f));
+    harmValue.setBounds (box (geo::kHarmX - geo::kSmallValueWidth * 0.5f, geo::kSmallValueTop, geo::kSmallValueWidth, geo::kSmallValueHeight));
+    outputValue.setBounds (box (geo::kOutputX - geo::kSmallValueWidth * 0.5f, geo::kSmallValueTop, geo::kSmallValueWidth, geo::kSmallValueHeight));
+    lever.setBounds (box (geo::kLeverX - 30.0f, geo::kLeverY - 26.0f, 84.0f, 52.0f));
+    undoButton.setBounds (820, 26, 64, 32);
+    redoButton.setBounds (892, 26, 64, 32);
+    gearButton.setBounds (980, 26, 32, 32);
+    hintLabel.setBounds (box (16.0f, geo::kHintTop, (float) geo::kWidth - 16.0f - geo::kVersionWidth - 12.0f, (float) geo::kHeight - geo::kHintTop));
+    versionLabel.setBounds (box ((float) geo::kWidth - geo::kVersionWidth - 12.0f, geo::kHintTop, geo::kVersionWidth, (float) geo::kHeight - geo::kHintTop));
+}
+
+void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    applyTheme();
+    if (onScaleChanged && theme->getScale() != lastScale)
+        onScaleChanged (theme->getScale());
+    lastScale = theme->getScale();
+}
+
+void MainView::applyTheme()
+{
+    const auto& p = pal();
+    if (auto* lf = dynamic_cast<KannaLookAndFeel*> (&getLookAndFeel()))
+        lf->applyPalette (p);
+    sendLookAndFeelChange();
+    for (auto* v : { &low.value, &mid.value, &high.value, &harmValue, &outputValue })
+        v->applyThemeColours();
+    hintLabel.setColour (juce::Label::textColourId, p.barText);
+    versionLabel.setColour (juce::Label::textColourId, p.barText.withAlpha (0.75f));
+    plate = {};         // drawn again in the new colours
+    repaint();
+}
+
+// Every click anywhere in the editor is one undo step: what was pending is written down first, and the edit
+// is written down again when the button comes up (JUCE calls these after the control's own handlers).
+void MainView::mouseDown (const juce::MouseEvent&) { proc.beginUserAction(); }
+
+void MainView::mouseUp (const juce::MouseEvent&)
+{
+    proc.endUserAction();
+    refreshUndoButtons();
+}
+
+// a double-click (reset to default) arrives after the second mouse-up
+void MainView::mouseDoubleClick (const juce::MouseEvent&)
+{
+    proc.endUserAction();
+    refreshUndoButtons();
+}
+
+void MainView::refreshUndoButtons()
+{
+    undoButton.setEnabled (proc.undoManager.canUndo());
+    redoButton.setEnabled (proc.undoManager.canRedo());
+}
+
+//==============================================================================
+juce::PopupMenu MainView::createSettingsMenu() const
+{
+    const auto cur = currentTheme();
+    juce::PopupMenu m;
+    m.addSectionHeader ("Theme");
+    m.addItem (kMenuThemeSakura, "Sakura", true, cur == ThemeId::Sakura);
+    m.addItem (kMenuThemeDark, "Dark", true, cur == ThemeId::Dark);
+    m.addSeparator();
+    m.addSectionHeader ("UI Scale");
+    for (int i = 0; i < (int) std::size (kScales); ++i)
+        m.addItem (kMenuScaleBase + i, juce::String (juce::roundToInt (kScales[i] * 100.0f)) + " %", true,
+                   std::abs (theme->getScale() - kScales[i]) < 0.01f);
+    return m;
+}
+
+void MainView::settingsMenuChosen (int r)
+{
+    if (r == kMenuThemeSakura)      theme->setTheme (ThemeId::Sakura);
+    else if (r == kMenuThemeDark)   theme->setTheme (ThemeId::Dark);
+    else if (r >= kMenuScaleBase && r < kMenuScaleBase + (int) std::size (kScales))
+        theme->setScale (kScales[r - kMenuScaleBase]);
+}
+
+juce::String MainView::defaultHint()
+{
+    return ko (u8"컨트롤 위에 마우스를 올리면 설명이 여기에 나옵니다. 깎은 만큼 배음이 살짝 더해집니다");
+}
+
+juce::String MainView::hintFor (juce::Component* c) const
+{
+   #if JUCE_MAC
+    const bool mac = true;
+   #else
+    const bool mac = false;
+   #endif
+    for (auto* x = c; x != nullptr && x != this; x = x->getParentComponent())
+    {
+        if (x == &meter)
+        {
+            // the meter's hint carries its reading
+            auto text = ko (u8"HARMONICS — 원음 대비 더해진 배음: ");
+            if (! meter.hasReading())
+                return text + ko (u8"없음");
+            const float db = meter.getRatioDb();
+            const float pct = 100.0f * std::pow (10.0f, db / 20.0f);
+            return text + juce::String (db, 1) + " dB (" + juce::String (pct, pct < 10.0f ? 2 : 1) + " %)";
+        }
+        const auto& props = x->getProperties();
+        if (props.contains ("hint"))
+            return keyNames (props["hint"].toString(), mac);
+    }
+    return defaultHint();
+}
+
+void MainView::timerCallback()
+{
+    // audio arrives in bursts: move the displays only on new blocks, keep them between bursts,
+    // let them fall once nothing has arrived for a while
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    const auto blocks = proc.blockCount.load();
+    const bool fresh = blocks != lastBlocks;
+    lastBlocks = blocks;
+    if (fresh)
+        lastFreshMs = now;
+    const bool stale = now - lastFreshMs >= 250.0;
+    const float dt = lastTickMs > 0.0 ? (float) juce::jlimit (0.0, 0.5, (now - lastTickMs) / 1000.0) : 0.0f;
+    lastTickMs = now;
+
+    const bool bypassed = ! lever.isIn();
+    if (fresh || stale)
+    {
+        const float none = -120.0f;
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            auto* cutParam = module (b).cut.getParameter();
+            module (b).lamp.setState (cutParam->convertFrom0to1 (cutParam->getValue()), stale ? none : proc.harmDb[b].load(), bypassed);
+        }
+        meter.setLevels (stale ? none : proc.harmTotalDb.load(), stale ? none : proc.outDb.load(), bypassed);
+    }
+    for (int b = 0; b < kNumBands; ++b)
+    {
+        module (b).lamp.tick (dt);
+        module (b).selector.tick (dt);
+    }
+    meter.tick (dt);
+
+    refreshUndoButtons();
+    auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+    hintLabel.setText (hintFor (under != nullptr && (under == this || isParentOf (under)) ? under : nullptr), juce::dontSendNotification);
+}
+
+void MainView::paint (juce::Graphics& g)
+{
+    // the panel is drawn once, at the pixel size it is shown in, and again only when the theme or the scale changes
+    const float scale = juce::jmax (0.25f, g.getInternalContext().getPhysicalPixelScaleFactor());
+    if (plate.isNull() || std::abs (scale - plateScale) > 1.0e-4f || plateTheme != currentTheme())
+    {
+        plateScale = scale;
+        plateTheme = currentTheme();
+        plate = juce::Image (juce::Image::RGB, juce::roundToInt ((float) geo::kWidth * scale), juce::roundToInt ((float) geo::kHeight * scale), false);
+        juce::Graphics pg (plate);
+        pg.addTransform (juce::AffineTransform::scale (scale));
+        drawFaceplate (pg, pal());
+    }
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+    g.drawImage (plate, getLocalBounds().toFloat());
+}
+
+//==============================================================================
+KannaAudioProcessorEditor::KannaAudioProcessorEditor (KannaAudioProcessor& p)
+    : AudioProcessorEditor (p), view (p)
+{
+    setLookAndFeel (&lnf);
+    addAndMakeVisible (view);
+    view.onScaleChanged = [this] (float s) { applyScale (s); };
+    setResizable (false, false);        // the size is the UI scale setting (gear button)
+    applyScale (theme->getScale());
+}
+
+KannaAudioProcessorEditor::~KannaAudioProcessorEditor()
+{
+    view.onScaleChanged = nullptr;
+    setLookAndFeel (nullptr);
+}
+
+void KannaAudioProcessorEditor::applyScale (float s)
+{
+    scale = juce::jlimit (0.75f, 2.0f, s);
+    view.setTransform (juce::AffineTransform::scale (scale));
+    setSize (juce::roundToInt ((float) geo::kWidth * scale), juce::roundToInt ((float) geo::kHeight * scale));
+    view.setBounds (0, 0, geo::kWidth, geo::kHeight);
+}
+
+void KannaAudioProcessorEditor::paint (juce::Graphics& g) { g.fillAll (pal().plateBottom); }
+
+void KannaAudioProcessorEditor::resized()
+{
+    view.setBounds (0, 0, geo::kWidth, geo::kHeight);
+}

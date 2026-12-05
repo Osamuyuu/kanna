@@ -1,0 +1,410 @@
+#include "Faceplate.h"
+
+namespace kanna
+{
+
+namespace
+{
+    using Rect = juce::Rectangle<float>;
+    using Pt = juce::Point<float>;
+    constexpr float kPi = juce::MathConstants<float>::pi;
+
+    /** A point at `radius` from `c`, `angle` radians clockwise from 12 o'clock. */
+    Pt polar (Pt c, float radius, float angle) { return { c.x + radius * std::sin (angle), c.y - radius * std::cos (angle) }; }
+    float rad (float deg) { return deg * kPi / 180.0f; }
+
+    void record (const juce::String& text, const juce::Font& font, float boxWidth)
+    {
+        engraveLog().push_back ({ text, juce::GlyphArrangement::getStringWidth (font, text), boxWidth, font.getHeight() });
+    }
+
+    /** Engraved lettering: the text and, a fraction of a pixel away, its lit (or shaded) edge. Never squeezed. */
+    void engrave (juce::Graphics& g, const Palette& p, const juce::String& text, Rect box, const juce::Font& font,
+                  juce::Justification just, juce::Colour colour)
+    {
+        record (text, font, box.getWidth());
+        g.setFont (font);
+        g.setColour (p.engraveHi);
+        g.drawText (text, box.translated (0.0f, p.engraveDy), just, false);
+        g.setColour (colour);
+        g.drawText (text, box, just, false);
+    }
+
+    /** Printed lettering (the meter's face). */
+    void print (juce::Graphics& g, const juce::String& text, Rect box, const juce::Font& font, juce::Justification just, juce::Colour colour)
+    {
+        record (text, font, box.getWidth());
+        g.setFont (font);
+        g.setColour (colour);
+        g.drawText (text, box, just, false);
+    }
+
+    void tick (juce::Graphics& g, const Palette& p, Pt c, float r0, float r1, float angle, float thickness, juce::Colour colour)
+    {
+        const auto a = polar (c, r0, angle), b = polar (c, r1, angle);
+        g.setColour (p.engraveHi);
+        g.drawLine (a.x, a.y + p.engraveDy, b.x, b.y + p.engraveDy, thickness);
+        g.setColour (colour);
+        g.drawLine (a.x, a.y, b.x, b.y, thickness);
+    }
+
+    juce::Path pointerShape()
+    {
+        // unit coordinates, 12 o'clock = -y: a narrow tip, widening to a rounded tail
+        juce::Path p;
+        p.startNewSubPath (-0.11f, -1.00f);
+        p.lineTo (0.11f, -1.00f);
+        p.lineTo (0.30f, 0.42f);
+        p.quadraticTo (0.30f, 0.72f, 0.0f, 0.72f);
+        p.quadraticTo (-0.30f, 0.72f, -0.30f, 0.42f);
+        p.closeSubPath();
+        return p.createPathWithRoundedCorners (0.05f);
+    }
+
+    // five notched petals, written for Kanna
+    juce::Path blossom (Pt c, float radius, float rotation)
+    {
+        juce::Path all;
+        for (int k = 0; k < 5; ++k)
+        {
+            juce::Path petal;
+            const float w = radius * 0.46f;
+            petal.startNewSubPath (0.0f, 0.0f);
+            petal.quadraticTo (-w, -radius * 0.45f, -radius * 0.16f, -radius);
+            petal.lineTo (0.0f, -radius * 0.84f);
+            petal.lineTo (radius * 0.16f, -radius);
+            petal.quadraticTo (w, -radius * 0.45f, 0.0f, 0.0f);
+            petal.closeSubPath();
+            all.addPath (petal, juce::AffineTransform::rotation (rotation + (float) k * 2.0f * kPi / 5.0f).translated (c.x, c.y));
+        }
+        return all;
+    }
+
+    // a curl of wood shaving: logarithmic spiral
+    juce::Path shaving (Pt c, float scale)
+    {
+        juce::Path p;
+        const int steps = 96;
+        for (int k = 0; k <= steps; ++k)
+        {
+            const float phi = 3.5f * kPi * (float) k / (float) steps;
+            const float r = scale * std::exp (0.22f * phi);
+            const Pt pt { c.x + r * std::cos (phi), c.y + r * std::sin (phi) };
+            if (k == 0) p.startNewSubPath (pt);
+            else        p.lineTo (pt);
+        }
+        return p;
+    }
+
+    juce::String bandName (int band) { return band == Low ? "LOW" : band == Mid ? "MID" : "HIGH"; }
+    juce::Font nameFont() { return uiFont (22.0f, true); }
+}
+
+std::vector<EngraveRecord>& engraveLog()
+{
+    static std::vector<EngraveRecord> log;
+    return log;
+}
+
+float cutAngle (float cutDb) noexcept
+{
+    return geo::kRotaryStart + (geo::kRotaryEnd - geo::kRotaryStart) * cutToProportion (cutDb);
+}
+
+juce::String selectorText (int band, int index)
+{
+    static const char* const text[kNumBands][3] = { { "60", "250", "400" }, { "500", "700", "1.2k" }, { "5k", "10k", "" } };
+    return text[band][juce::jlimit (0, kNumFreqs[band] - 1, index)];
+}
+
+juce::Rectangle<float> glyphBounds (int band)
+{
+    // the glyph and the band's name sit together, centred on the module
+    const float nameW = juce::GlyphArrangement::getStringWidth (nameFont(), bandName (band));
+    const float total = geo::kGlyphWidth + 8.0f + nameW;
+    return { geo::moduleCentre (band) - total * 0.5f, geo::kNameTop + (geo::kNameHeight - geo::kGlyphHeight) * 0.5f,
+             geo::kGlyphWidth, geo::kGlyphHeight };
+}
+
+juce::Path curveGlyph (int kind, juce::Rectangle<float> box)
+{
+    juce::Path p;
+    const int steps = 28;
+    const float top = box.getY() + 3.0f, depth = box.getHeight() - 6.0f;
+    auto smooth = [] (float a, float b, float x)
+    {
+        const float t = juce::jlimit (0.0f, 1.0f, (x - a) / (b - a));
+        return t * t * (3.0f - 2.0f * t);
+    };
+    for (int k = 0; k <= steps; ++k)
+    {
+        const float x = (float) k / (float) steps;
+        float cut;
+        if (kind == 0)      cut = 1.0f - smooth (0.15f, 0.70f, x);
+        else if (kind == 2) cut = smooth (0.30f, 0.85f, x);
+        else                cut = std::exp (-((x - 0.5f) / 0.17f) * ((x - 0.5f) / 0.17f));
+        const Pt pt { box.getX() + x * box.getWidth(), top + depth * cut };
+        if (k == 0) p.startNewSubPath (pt);
+        else        p.lineTo (pt);
+    }
+    return p;
+}
+
+void drawScrew (juce::Graphics& g, const Palette& p, juce::Point<float> c, float r, float slotDeg)
+{
+    g.setColour (juce::Colours::black.withAlpha (0.25f));
+    g.fillEllipse (c.x - r, c.y - r + 1.0f, r * 2.0f, r * 2.0f);
+    g.setGradientFill (juce::ColourGradient (p.screwHi, c.x - r * 0.5f, c.y - r * 0.7f, p.screwLo, c.x + r * 0.5f, c.y + r, true));
+    g.fillEllipse (c.x - r, c.y - r, r * 2.0f, r * 2.0f);
+    g.setColour (p.screwSlot.withAlpha (0.55f));
+    g.drawEllipse (c.x - r, c.y - r, r * 2.0f, r * 2.0f, 0.8f);
+    const float a = rad (slotDeg), dx = std::cos (a) * r * 0.82f, dy = std::sin (a) * r * 0.82f;
+    g.setColour (p.screwSlot);
+    g.drawLine (c.x - dx, c.y - dy, c.x + dx, c.y + dy, r * 0.30f);
+}
+
+void drawPointerKnob (juce::Graphics& g, const Palette& p, juce::Point<float> c, float R, float angle)
+{
+    static const juce::Path shape = pointerShape();
+    const float rs = 0.66f * R;
+
+    // the shadow under the skirt (no blur: two soft discs)
+    g.setColour (juce::Colours::black.withAlpha (0.22f));
+    g.fillEllipse (c.x - rs, c.y - rs + 0.07f * R, rs * 2.0f, rs * 2.0f);
+    g.setColour (juce::Colours::black.withAlpha (0.12f));
+    g.fillEllipse (c.x - rs - 1.0f, c.y - rs + 0.03f * R, rs * 2.0f + 2.0f, rs * 2.0f + 2.0f);
+
+    // skirt: lit from above, does not turn
+    g.setGradientFill (juce::ColourGradient (p.skirt.brighter (0.25f), c.x, c.y - rs, p.skirt.darker (0.25f), c.x, c.y + rs, false));
+    g.fillEllipse (c.x - rs, c.y - rs, rs * 2.0f, rs * 2.0f);
+    g.setColour (p.knobEdge);
+    g.drawEllipse (c.x - rs, c.y - rs, rs * 2.0f, rs * 2.0f, 1.0f);
+
+    const auto turn = juce::AffineTransform::scale (R).rotated (angle).translated (c.x, c.y);
+    // the pointer and its shadow on the skirt
+    g.setColour (juce::Colours::black.withAlpha (0.20f));
+    g.fillPath (shape, turn.translated (0.0f, 0.05f * R));
+    g.setColour (p.knobBody);
+    g.fillPath (shape, turn);
+    g.setColour (p.knobEdge);
+    g.strokePath (shape, juce::PathStrokeType (0.04f), turn);
+    // ridge along the top of the pointer
+    g.setColour (p.knobRidge.withAlpha (0.55f));
+    g.fillPath (shape, juce::AffineTransform::scale (0.42f, 0.86f).translated (0.0f, -0.02f).followedBy (turn));
+    // indicator line
+    juce::Path line;
+    line.addRoundedRectangle (-0.035f, -0.94f, 0.07f, 0.54f, 0.03f);
+    g.setColour (p.knobLine);
+    g.fillPath (line, turn);
+    // the screw in the middle
+    const float sr = 0.10f * R;
+    g.setGradientFill (juce::ColourGradient (p.screwHi, c.x - sr * 0.4f, c.y - sr * 0.6f, p.screwLo, c.x + sr * 0.4f, c.y + sr, true));
+    g.fillEllipse (c.x - sr, c.y - sr, sr * 2.0f, sr * 2.0f);
+    g.setColour (p.screwSlot);
+    g.drawLine (c.x - sr * 0.75f, c.y, c.x + sr * 0.75f, c.y, juce::jmax (1.0f, sr * 0.3f));
+}
+
+//==============================================================================
+void drawFaceplate (juce::Graphics& g, const Palette& p)
+{
+    using J = juce::Justification;
+    engraveLog().clear();
+    const float W = (float) geo::kWidth, H = (float) geo::kBodyHeight;
+    const auto shade = juce::Colours::black.withAlpha (p.light ? 0.22f : 0.60f);
+    const auto shine = juce::Colours::white.withAlpha (p.light ? 0.55f : 0.07f);
+
+    // ---- plate
+    g.setGradientFill (juce::ColourGradient (p.plateTop, 0.0f, 0.0f, p.plateBottom, 0.0f, H, false));
+    g.fillRect (0.0f, 0.0f, W, H);
+    if (p.crinkle)
+    {
+        juce::Random rng (0x4b616e);      // the same wrinkles every time
+        for (int k = 0; k < 2600; ++k)
+        {
+            const float x = geo::kEarWidth + rng.nextFloat() * (W - 2.0f * geo::kEarWidth), y = rng.nextFloat() * H;
+            const float r = 0.5f + rng.nextFloat() * 0.9f;
+            const bool lit = rng.nextFloat() < 0.45f;
+            g.setColour (lit ? juce::Colours::white.withAlpha (0.025f + 0.035f * rng.nextFloat())
+                             : juce::Colours::black.withAlpha (0.10f + 0.16f * rng.nextFloat()));
+            g.fillEllipse (x - r, y - r, r * 2.0f, r * 2.0f);
+        }
+    }
+    g.setColour (shine);
+    g.fillRect (0.0f, 0.0f, W, 1.0f);
+    g.setColour (shade);
+    g.fillRect (0.0f, H - 1.0f, W, 1.0f);
+
+    // ---- rack ears with their slots
+    for (float x : { 0.0f, W - geo::kEarWidth })
+    {
+        g.setColour (p.ear);
+        g.fillRect (x, 0.0f, geo::kEarWidth, H);
+        const float edge = x == 0.0f ? geo::kEarWidth : x;
+        g.setColour (shade);
+        g.fillRect (edge - 0.5f, 0.0f, 1.0f, H);
+        g.setColour (shine);
+        g.fillRect (edge + (x == 0.0f ? 0.5f : -1.5f), 0.0f, 1.0f, H);
+        for (float cy : { 60.0f, 406.0f })
+        {
+            const Rect hole (x + geo::kEarWidth * 0.5f - 7.0f, cy - 12.0f, 14.0f, 24.0f);
+            g.setColour (shine);
+            g.fillEllipse (hole.translated (0.0f, 1.0f));
+            g.setColour (juce::Colour (p.light ? 0xff3a2a30 : 0xff000000));
+            g.fillEllipse (hole);
+        }
+    }
+
+    // ---- grooves between the modules
+    for (float x : { geo::kModuleLeft + geo::kModuleWidth, geo::kModuleLeft + 2.0f * geo::kModuleWidth, geo::kMeterLeft })
+    {
+        g.setColour (shade);
+        g.fillRect (x - 0.5f, geo::kGrooveTop, 1.0f, geo::kGrooveBottom - geo::kGrooveTop);
+        g.setColour (shine);
+        g.fillRect (x + 0.5f, geo::kGrooveTop, 1.0f, geo::kGrooveBottom - geo::kGrooveTop);
+    }
+
+    // ---- screws
+    drawScrew (g, p, { 52.0f, 26.0f }, 7.0f, 20.0f);
+    drawScrew (g, p, { 1028.0f, 26.0f }, 7.0f, -35.0f);
+    drawScrew (g, p, { 52.0f, 440.0f }, 7.0f, 70.0f);
+    drawScrew (g, p, { 1028.0f, 440.0f }, 7.0f, 10.0f);
+
+    // ---- name plate: a curl of wood shaving, the name
+    {
+        const auto curl = shaving ({ 94.0f, 43.0f }, 2.2f);
+        const juce::PathStrokeType stroke (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+        g.setColour (p.engraveHi);
+        g.strokePath (curl, stroke, juce::AffineTransform::translation (0.0f, p.engraveDy));
+        g.setColour (p.ink);
+        g.strokePath (curl, stroke);
+        if (! p.blossom.isTransparent())
+        {
+            g.setColour (p.blossom);
+            g.fillPath (blossom ({ 121.0f, 24.0f }, 8.0f, 0.3f));
+            g.setColour (p.blossomEye);
+            g.fillEllipse (121.0f - 1.8f, 24.0f - 1.8f, 3.6f, 3.6f);
+        }
+        const auto title = uiFont (30.0f, true).withExtraKerningFactor (0.12f);
+        const float titleW = juce::GlyphArrangement::getStringWidth (title, "KANNA");
+        engrave (g, p, "KANNA", { 134.0f, 14.0f, titleW + 8.0f, 56.0f }, title, J::centredLeft, p.ink);
+        const auto sub = uiFont (15.0f).withExtraKerningFactor (0.2f);
+        engrave (g, p, "CUT EQUALIZER", { 134.0f + titleW + 20.0f, 20.0f, 220.0f, 50.0f }, sub, J::centredLeft, p.inkDim);
+    }
+
+    // ---- the three modules
+    for (int b = 0; b < kNumBands; ++b)
+    {
+        const float cx = geo::moduleCentre (b);
+        const auto glyph = glyphBounds (b);
+        const float nameW = juce::GlyphArrangement::getStringWidth (nameFont(), bandName (b));
+        engrave (g, p, bandName (b), { glyph.getRight() + 8.0f, geo::kNameTop, nameW + 6.0f, geo::kNameHeight }, nameFont(), J::centredLeft, p.ink);
+
+        // CUT scale: a line per dB, numbers where the scale is engraved
+        const Pt knob { cx, geo::kCutY };
+        for (int db = 0; db <= (int) kCutMaxDb; ++db)
+        {
+            const bool numbered = std::find (std::begin (kCutNumbers), std::end (kCutNumbers), db) != std::end (kCutNumbers);
+            tick (g, p, knob, geo::kCutTickIn, numbered ? geo::kCutTickOutNumbered : geo::kCutTickOut, cutAngle ((float) db),
+                  numbered ? 2.0f : 1.4f, numbered ? p.ink : p.inkDim);
+        }
+        for (int db : kCutNumbers)
+            engrave (g, p, juce::String (db), Rect (30.0f, 18.0f).withCentre (polar (knob, geo::kCutNumberRadius, cutAngle ((float) db))),
+                     uiFont (15.0f, true), J::centred, p.ink);
+        engrave (g, p, "CUT dB", { cx - 50.0f, geo::kCutCaptionTop, 100.0f, geo::kCutCaptionHeight }, uiFont (15.0f), J::centred, p.inkDim);
+
+        // frequency selector
+        const Pt sel { cx, geo::kSelectorY };
+        for (int i = 0; i < kNumFreqs[b]; ++i)
+            engrave (g, p, selectorText (b, i),
+                     Rect (44.0f, 20.0f).withCentre (polar (sel, geo::kSelectorNumberRadius, rad (selectorAngleDeg (kNumFreqs[b], i)))),
+                     uiFont (16.0f, true), J::centred, p.ink);
+        engrave (g, p, b == High ? "SHELF" : "Hz", { cx - 60.0f, geo::kCaptionTop, 120.0f, geo::kCaptionHeight }, uiFont (15.0f), J::centred, p.inkDim);
+    }
+
+    // ---- meter: bezel, face, two scales
+    {
+        const Rect window (geo::kMeterX, geo::kMeterY, geo::kMeterW, geo::kMeterH);
+        g.setColour (shine);
+        g.fillRoundedRectangle (window.translated (0.0f, 1.0f), 6.0f);
+        g.setColour (juce::Colour (p.light ? 0xff3a2a30 : 0xff050608));
+        g.fillRoundedRectangle (window, 6.0f);
+        const auto face = window.reduced (4.0f);
+        g.setGradientFill (juce::ColourGradient (p.meterFace, 0.0f, face.getY(), p.meterFace.darker (0.08f), 0.0f, face.getBottom(), false));
+        g.fillRoundedRectangle (face, 3.0f);
+
+        g.saveState();
+        g.reduceClipRegion (face.toNearestInt());
+        const Pt pivot { geo::kPivotX, geo::kPivotY };
+        auto angleForDb = [] (float db)
+        {
+            const float prop = (db - geo::kMeterMinDb) / (geo::kMeterMaxDb - geo::kMeterMinDb);
+            return rad (geo::kNeedleMinDeg + (geo::kNeedleMaxDeg - geo::kNeedleMinDeg) * prop);
+        };
+        juce::Path arc, hot, pct;
+        arc.addCentredArc (pivot.x, pivot.y, geo::kArcRadius, geo::kArcRadius, 0.0f, rad (geo::kNeedleMinDeg), rad (geo::kNeedleMaxDeg), true);
+        hot.addCentredArc (pivot.x, pivot.y, geo::kArcRadius + 3.0f, geo::kArcRadius + 3.0f, 0.0f, angleForDb (geo::kMeterHotDb), rad (geo::kNeedleMaxDeg), true);
+        pct.addCentredArc (pivot.x, pivot.y, geo::kPctArcRadius, geo::kPctArcRadius, 0.0f, rad (geo::kNeedleMinDeg), rad (geo::kNeedleMaxDeg), true);
+        g.setColour (p.needle);
+        g.strokePath (hot, juce::PathStrokeType (5.0f));
+        g.setColour (p.meterInk);
+        g.strokePath (arc, juce::PathStrokeType (1.6f));
+        g.strokePath (pct, juce::PathStrokeType (1.1f));
+
+        // upper scale: added harmonics relative to the output, dB
+        for (int db = (int) geo::kMeterMinDb; db <= (int) geo::kMeterMaxDb; db += 5)
+        {
+            const bool major = db % 10 == 0;
+            const auto a = polar (pivot, geo::kArcRadius, angleForDb ((float) db));
+            const auto b2 = polar (pivot, geo::kArcRadius + (major ? 9.0f : 5.0f), angleForDb ((float) db));
+            g.setColour (p.meterInk);
+            g.drawLine (a.x, a.y, b2.x, b2.y, major ? 1.8f : 1.1f);
+            if (major)
+                print (g, juce::String (db), Rect (34.0f, 18.0f).withCentre (polar (pivot, geo::kDbNumberRadius, angleForDb ((float) db))),
+                       uiFont (15.0f, true), J::centred, p.meterInk);
+        }
+        // lower scale: the same as a percentage
+        struct Pct { float value; const char* text; };
+        for (const auto& s : { Pct { 0.1f, "0.1" }, Pct { 0.3f, "0.3" }, Pct { 1.0f, "1" }, Pct { 3.0f, "3" }, Pct { 10.0f, "10" } })
+        {
+            const float ang = angleForDb (20.0f * std::log10 (s.value / 100.0f));
+            const auto a = polar (pivot, geo::kPctArcRadius, ang), b2 = polar (pivot, geo::kPctArcRadius - 7.0f, ang);
+            g.setColour (p.meterInk);
+            g.drawLine (a.x, a.y, b2.x, b2.y, 1.3f);
+            print (g, s.text, Rect (30.0f, 18.0f).withCentre (polar (pivot, geo::kPctNumberRadius, ang)), uiFont (15.0f), J::centred, p.meterInk);
+        }
+        print (g, "dB", { face.getX() + 6.0f, face.getY() + 3.0f, 28.0f, 18.0f }, uiFont (15.0f), J::centredLeft, p.meterInk);
+        print (g, "%", Rect (20.0f, 18.0f).withCentre (polar (pivot, 92.0f, rad (-66.0f))), uiFont (15.0f), J::centred, p.meterInk);
+        print (g, "HARMONICS", { geo::kPivotX - 55.0f, 199.0f, 110.0f, 18.0f }, uiFont (15.0f, true), J::centred, p.meterInk);
+        g.restoreState();
+    }
+
+    // ---- HARMONICS and OUTPUT knobs
+    {
+        struct Small { float x; const char* caption; const char* numbers[5]; };
+        for (const auto& k : { Small { geo::kHarmX, "HARMONICS", { "0", "50", "100", "150", "200" } },
+                               Small { geo::kOutputX, "OUTPUT", { "-12", "-6", "0", "+6", "+12" } } })
+        {
+            const Pt c { k.x, geo::kSmallKnobY };
+            for (int i = 0; i <= 8; ++i)
+            {
+                const float a = geo::kRotaryStart + (geo::kRotaryEnd - geo::kRotaryStart) * (float) i / 8.0f;
+                const bool major = i % 2 == 0;
+                tick (g, p, c, geo::kSmallTickIn, major ? geo::kSmallTickOut : geo::kSmallTickOut - 3.0f, a, major ? 1.8f : 1.2f,
+                      major ? p.ink : p.inkDim);
+                if (major)
+                    engrave (g, p, k.numbers[i / 2], Rect (36.0f, 18.0f).withCentre (polar (c, geo::kSmallNumberRadius, a)),
+                             uiFont (15.0f, true), J::centred, p.ink);
+            }
+            engrave (g, p, k.caption, { k.x - 60.0f, geo::kSmallCaptionTop, 120.0f, geo::kSmallCaptionHeight }, uiFont (15.0f, true), J::centred, p.ink);
+        }
+        engrave (g, p, "IN", { geo::kLeverX - 62.0f, geo::kLeverY - 10.0f, 36.0f, 20.0f }, uiFont (15.0f, true), J::centredRight, p.ink);
+    }
+
+    // ---- hint bar
+    g.setColour (p.bar);
+    g.fillRect (0.0f, geo::kHintTop, W, (float) geo::kHeight - geo::kHintTop);
+    g.setColour (shade);
+    g.fillRect (0.0f, geo::kHintTop, W, 1.0f);
+}
+
+} // namespace kanna

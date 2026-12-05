@@ -1,0 +1,449 @@
+#include "Widgets.h"
+
+namespace kanna
+{
+
+namespace
+{
+    constexpr float kPi = juce::MathConstants<float>::pi;
+    int redraws = 0;
+
+    juce::Point<float> polar (juce::Point<float> c, float radius, float angle)
+    {
+        return { c.x + radius * std::sin (angle), c.y - radius * std::cos (angle) };
+    }
+    float rad (float deg) { return deg * kPi / 180.0f; }
+
+    float plainValue (juce::RangedAudioParameter* p) { return p->convertFrom0to1 (p->getValue()); }
+    float defaultValue (juce::RangedAudioParameter* p) { return p->convertFrom0to1 (p->getDefaultValue()); }
+
+    void drawLamp (juce::Graphics& g, juce::Point<float> c, float r, float brightness)
+    {
+        const auto& p = pal();
+        const float b = juce::jlimit (0.0f, 1.0f, brightness);
+        if (b > 0.01f)
+        {
+            const float gr = r * 2.3f;
+            g.setGradientFill (juce::ColourGradient (p.lampOn.withAlpha (0.45f * b), c.x, c.y, p.lampOn.withAlpha (0.0f), c.x + gr, c.y, true));
+            g.fillEllipse (c.x - gr, c.y - gr, gr * 2.0f, gr * 2.0f);
+        }
+        g.setColour (p.screwLo);
+        g.fillEllipse (c.x - r - 2.0f, c.y - r - 2.0f, (r + 2.0f) * 2.0f, (r + 2.0f) * 2.0f);
+        g.setColour (p.screwSlot.withAlpha (0.6f));
+        g.drawEllipse (c.x - r - 2.0f, c.y - r - 2.0f, (r + 2.0f) * 2.0f, (r + 2.0f) * 2.0f, 0.8f);
+        const auto lens = p.lampOff.interpolatedWith (p.lampOn, b);
+        g.setGradientFill (juce::ColourGradient (lens.brighter (0.25f + 0.35f * b), c.x - r * 0.3f, c.y - r * 0.4f,
+                                                 lens.darker (0.25f), c.x + r * 0.6f, c.y + r, true));
+        g.fillEllipse (c.x - r, c.y - r, r * 2.0f, r * 2.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.35f + 0.3f * b));
+        g.fillEllipse (c.x - r * 0.55f, c.y - r * 0.62f, r * 0.55f, r * 0.4f);
+    }
+
+    juce::Path makeGear (float cx, float cy, float outerR)
+    {
+        juce::Path gear;
+        const int teeth = 8;
+        const float innerR = outerR * 0.74f, holeR = outerR * 0.36f;
+        const float step = juce::MathConstants<float>::twoPi / (float) teeth;
+        for (int k = 0; k < teeth; ++k)
+        {
+            const float a = (float) k * step;
+            const auto p0 = polar ({ cx, cy }, innerR, a - step * 0.30f);
+            if (k == 0) gear.startNewSubPath (p0);
+            else        gear.lineTo (p0);
+            gear.lineTo (polar ({ cx, cy }, outerR, a - step * 0.17f));
+            gear.lineTo (polar ({ cx, cy }, outerR, a + step * 0.17f));
+            gear.lineTo (polar ({ cx, cy }, innerR, a + step * 0.30f));
+        }
+        gear.closeSubPath();
+        gear.addEllipse (cx - holeR, cy - holeR, holeR * 2.0f, holeR * 2.0f);
+        gear.setUsingNonZeroWinding (false);
+        return gear;
+    }
+}
+
+void redraw (juce::Component& c)
+{
+    ++redraws;
+    c.repaint();
+}
+
+int getRedrawCount() noexcept { return redraws; }
+
+//==============================================================================
+PointerKnob::PointerKnob (juce::AudioProcessorValueTreeState& state, const juce::String& paramID, float headRadius, EditHooks& h)
+    : param (state.getParameter (paramID)), hooks (h)
+{
+    jassert (param != nullptr);
+    setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    setRotaryParameters (geo::kRotaryStart, geo::kRotaryEnd, true);
+    getProperties().set ("headRadius", headRadius);
+    // the undo steps are the editor's (one per click, typed value or run of wheel steps), not the attachment's
+    attachment = std::make_unique<juce::SliderParameterAttachment> (*param, *this, nullptr);
+    setDoubleClickReturnValue (true, defaultValue (param));
+    setPopupMenuEnabled (false);
+    onDragStart = [this] { dragging = true; };
+    onDragEnd = [this] { dragging = false; };
+}
+
+PointerKnob::~PointerKnob()
+{
+    if (dragging)       // closed in the middle of a drag: the host must not be left with an open gesture
+        param->endChangeGesture();
+}
+
+void PointerKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (hooks.wheel) hooks.wheel (this);
+    juce::Slider::mouseWheelMove (e, w);
+    if (hooks.end) hooks.end();
+}
+
+float PointerKnob::getPointerAngle()
+{
+    return geo::kRotaryStart + (geo::kRotaryEnd - geo::kRotaryStart) * (float) valueToProportionOfLength (getValue());
+}
+
+//==============================================================================
+ValueBox::ValueBox (juce::AudioProcessorValueTreeState& state, const juce::String& paramID, EditHooks& h)
+    : param (state.getParameter (paramID)), hooks (h),
+      attachment (*param, [this] (float) { refresh(); }, nullptr)
+{
+    setJustificationType (juce::Justification::centred);
+    setFont (uiFont (16.0f, true));
+    setMinimumHorizontalScale (1.0f);       // never squeezed sideways
+    setEditable (false, true, false);
+    onTextChange = [this]
+    {
+        if (hooks.begin) hooks.begin();
+        attachment.setValueAsCompleteGesture (param->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, param->getValueForText (getText()))));
+        if (hooks.end) hooks.end();
+        refresh();
+    };
+    applyThemeColours();
+    attachment.sendInitialUpdate();
+}
+
+void ValueBox::refresh()
+{
+    setText (param->getCurrentValueAsText(), juce::dontSendNotification);
+}
+
+void ValueBox::applyThemeColours()
+{
+    const auto& p = pal();
+    setColour (juce::Label::backgroundColourId, p.wellBg);
+    setColour (juce::Label::outlineColourId, p.wellLine);
+    setColour (juce::Label::textColourId, p.wellText);
+    setColour (juce::TextEditor::outlineColourId, p.wellLine);
+}
+
+//==============================================================================
+StepSelector::StepSelector (juce::AudioProcessorValueTreeState& state, int bandIndex, EditHooks& h)
+    : param (state.getParameter (freqId (bandIndex))), hooks (h), band (bandIndex), numPositions (kNumFreqs[bandIndex]),
+      attachment (*param, [this] (float v) { shown (v); }, nullptr)
+{
+    index = juce::roundToInt (plainValue (param));
+    shownDeg = selectorAngleDeg (numPositions, index);
+    attachment.sendInitialUpdate();
+}
+
+juce::Point<float> StepSelector::knobCentre() const
+{
+    return { (float) getWidth() * 0.5f, (float) getHeight() - 32.0f };
+}
+
+juce::Point<float> StepSelector::numberCentre (int position) const
+{
+    return polar (knobCentre(), geo::kSelectorNumberRadius, rad (selectorAngleDeg (numPositions, position)));
+}
+
+void StepSelector::shown (float value)
+{
+    const int i = juce::jlimit (0, numPositions - 1, juce::roundToInt (value));
+    if (i == index)
+        return;
+    index = i;
+    const float to = selectorAngleDeg (numPositions, index);
+    if (animate)
+        speedDegPerS = std::abs (to - shownDeg) / 0.060f;       // there in 60 ms
+    else
+        shownDeg = to;
+    redraw (*this);
+}
+
+void StepSelector::tick (float dt)
+{
+    const float to = selectorAngleDeg (numPositions, index);
+    if (shownDeg == to)
+        return;
+    const float step = juce::jmax (1.0f, speedDegPerS * dt);
+    shownDeg = shownDeg < to ? juce::jmin (to, shownDeg + step) : juce::jmax (to, shownDeg - step);
+    redraw (*this);
+}
+
+void StepSelector::setAnimationForTesting (bool shouldAnimate)
+{
+    animate = shouldAnimate;
+    if (! animate)
+        shownDeg = selectorAngleDeg (numPositions, index);
+}
+
+void StepSelector::setIndex (int newIndex)
+{
+    attachment.setValueAsCompleteGesture ((float) juce::jlimit (0, numPositions - 1, newIndex));
+}
+
+void StepSelector::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    const auto c = knobCentre();
+    for (int i = 0; i < numPositions; ++i)
+    {
+        const auto d = polar (c, geo::kSelectorDotRadius, rad (selectorAngleDeg (numPositions, i)));
+        if (i == index)
+        {
+            g.setColour (p.lampOn.withAlpha (0.35f));
+            g.fillEllipse (d.x - 4.5f, d.y - 4.5f, 9.0f, 9.0f);
+            g.setColour (p.lampOn);
+        }
+        else
+        {
+            g.setColour (p.inkDim.withAlpha (0.45f));
+        }
+        g.fillEllipse (d.x - 2.0f, d.y - 2.0f, 4.0f, 4.0f);
+    }
+    drawPointerKnob (g, p, c, geo::kSelectorRadius, rad (shownDeg));
+}
+
+// (the value changes on mouse-up or while dragging, never on mouse-down: the editor starts the undo step
+//  after a control has seen the mouse-down)
+void StepSelector::mouseDown (const juce::MouseEvent&)
+{
+    downIndex = index;
+    moved = false;
+}
+
+void StepSelector::mouseDrag (const juce::MouseEvent& e)
+{
+    const float up = (float) (e.getMouseDownY() - e.y);
+    if (std::abs (up) >= 4.0f)
+        moved = true;
+    const int steps = (int) (up / kDragPixelsPerStep);      // towards zero: 24 px for the first step either way
+    const int wanted = juce::jlimit (0, numPositions - 1, downIndex + steps);
+    if (wanted != index)
+        setIndex (wanted);
+}
+
+void StepSelector::mouseUp (const juce::MouseEvent& e)
+{
+    if (moved || e.getNumberOfClicks() > 1 || ! getLocalBounds().toFloat().contains (e.position))
+        return;
+    for (int i = 0; i < numPositions; ++i)
+        if (juce::Rectangle<float> (44.0f, 22.0f).withCentre (numberCentre (i)).contains (e.position))
+        {
+            setIndex (i);
+            return;
+        }
+    if (e.position.getDistanceFrom (knobCentre()) <= geo::kSelectorRadius + 8.0f)
+        setIndex ((index + (e.mods.isShiftDown() ? numPositions - 1 : 1)) % numPositions);
+}
+
+void StepSelector::mouseDoubleClick (const juce::MouseEvent&)
+{
+    setIndex (juce::roundToInt (defaultValue (param)));
+}
+
+void StepSelector::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+{
+    if (w.deltaY == 0.0f)
+        return;
+    const int wanted = juce::jlimit (0, numPositions - 1, index + ((w.deltaY > 0.0f) != w.isReversed ? 1 : -1));
+    if (wanted == index)
+        return;
+    if (hooks.wheel) hooks.wheel (this);
+    setIndex (wanted);
+    if (hooks.end) hooks.end();
+}
+
+//==============================================================================
+CurveGlyph::CurveGlyph (juce::AudioProcessorValueTreeState& state, int bandIndex)
+    : band (bandIndex),
+      attachment (*state.getParameter (freqId (bandIndex)), [this] (float v)
+      {
+          const int i = juce::roundToInt (v);
+          const int k = band == High ? 2 : (isShelf (band, i) ? 0 : 1);
+          if (k != kind)
+          {
+              kind = k;
+              redraw (*this);
+          }
+      }, nullptr)
+{
+    setInterceptsMouseClicks (false, false);
+    attachment.sendInitialUpdate();
+}
+
+void CurveGlyph::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    const auto path = curveGlyph (kind, getLocalBounds().toFloat());
+    const juce::PathStrokeType stroke (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    g.setColour (p.engraveHi);
+    g.strokePath (path, stroke, juce::AffineTransform::translation (0.0f, p.engraveDy));
+    g.setColour (p.ink);
+    g.strokePath (path, stroke);
+}
+
+//==============================================================================
+float JewelLamp::targetFor (float cutDb, float harmDb, bool bypassed) noexcept
+{
+    if (bypassed)
+        return 0.0f;
+    const float armed = cutDb > 0.05f ? 0.12f : 0.0f;
+    const float sig = std::pow (juce::jlimit (0.0f, 1.0f, (harmDb + 70.0f) / 40.0f), 0.8f);
+    return juce::jmax (armed, sig);      // no cut: nothing removed, no harmonics, off
+}
+
+void JewelLamp::setState (float cutDb, float harmDb, bool bypassed)
+{
+    target = targetFor (cutDb, harmDb, bypassed);
+}
+
+void JewelLamp::tick (float dt)
+{
+    if (brightness == target)
+        return;
+    const float tau = target > brightness ? 0.030f : 0.400f;
+    float b = brightness + (1.0f - std::exp (-dt / tau)) * (target - brightness);
+    if (std::abs (target - b) < 0.004f)
+        b = target;
+    if (std::abs (b - brightness) > 0.0f)
+    {
+        brightness = b;
+        redraw (*this);
+    }
+}
+
+void JewelLamp::paint (juce::Graphics& g)
+{
+    drawLamp (g, getLocalBounds().toFloat().getCentre(), geo::kLampRadius, brightness);
+}
+
+//==============================================================================
+float NeedleMeter::proportionFor (float harmTotalDb, float outDb, bool bypassed) noexcept
+{
+    if (bypassed || outDb < -70.0f)
+        return 0.0f;
+    return juce::jlimit (0.0f, 1.0f, ((harmTotalDb - outDb) - geo::kMeterMinDb) / (geo::kMeterMaxDb - geo::kMeterMinDb));
+}
+
+float NeedleMeter::angleFor (float proportion) noexcept
+{
+    return geo::kNeedleMinDeg + (geo::kNeedleMaxDeg - geo::kNeedleMinDeg) * juce::jlimit (0.0f, 1.0f, proportion);
+}
+
+void NeedleMeter::setLevels (float harmTotalDb, float outDb, bool bypassed)
+{
+    target = proportionFor (harmTotalDb, outDb, bypassed);
+    reading = ! bypassed && outDb >= -70.0f && harmTotalDb > -119.0f;
+    ratioDb = harmTotalDb - outDb;
+}
+
+void NeedleMeter::tick (float dt)
+{
+    if (shown == target)
+        return;
+    float s = shown + (1.0f - std::exp (-dt / 0.090f)) * (target - shown);
+    if (std::abs (target - s) < 0.0015f)
+        s = target;
+    shown = s;
+    redraw (*this);
+}
+
+void NeedleMeter::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    // the pivot is below the window: this component covers the meter's face
+    const juce::Point<float> pivot { geo::kPivotX - (float) getX(), geo::kPivotY - (float) getY() };
+    const float a = rad (getAngleDeg());
+    const auto tip = polar (pivot, geo::kNeedleLength, a), root = polar (pivot, 8.0f, a);
+    g.setColour (juce::Colours::black.withAlpha (0.18f));
+    g.drawLine (root.x + 2.0f, root.y + 2.5f, tip.x + 2.0f, tip.y + 2.5f, 2.0f);
+    g.setColour (p.needle);
+    g.drawLine (root.x, root.y, tip.x, tip.y, 2.0f);
+}
+
+//==============================================================================
+LeverSwitch::LeverSwitch (juce::AudioProcessorValueTreeState& state, const juce::String& paramID)
+    : attachment (*state.getParameter (paramID), [this] (float v)
+      {
+          const bool b = v > 0.5f;
+          if (b != bypassed)
+          {
+              bypassed = b;
+              redraw (*this);
+          }
+      }, nullptr)
+{
+    attachment.sendInitialUpdate();
+}
+
+void LeverSwitch::mouseUp (const juce::MouseEvent& e)
+{
+    if (getLocalBounds().toFloat().contains (e.position))
+        attachment.setValueAsCompleteGesture (bypassed ? 0.0f : 1.0f);
+}
+
+void LeverSwitch::paint (juce::Graphics& g)
+{
+    const auto& p = pal();
+    const auto c = leverCentre();
+
+    // hex nut
+    juce::Path nut;
+    for (int k = 0; k < 6; ++k)
+    {
+        const auto pt = polar (c, 11.0f, rad (30.0f + 60.0f * (float) k));
+        if (k == 0) nut.startNewSubPath (pt);
+        else        nut.lineTo (pt);
+    }
+    nut.closeSubPath();
+    g.setColour (juce::Colours::black.withAlpha (0.22f));
+    g.fillPath (nut, juce::AffineTransform::translation (0.0f, 1.5f));
+    g.setGradientFill (juce::ColourGradient (p.screwHi, c.x, c.y - 11.0f, p.screwLo, c.x, c.y + 11.0f, false));
+    g.fillPath (nut);
+    g.setColour (p.screwSlot.withAlpha (0.6f));
+    g.strokePath (nut, juce::PathStrokeType (0.8f));
+
+    // lever: up = in circuit, down = bypassed
+    const float dir = bypassed ? 1.0f : -1.0f;
+    juce::Path lever;
+    lever.startNewSubPath (c.x - 3.5f, c.y);
+    lever.lineTo (c.x - 5.0f, c.y + dir * 20.0f);
+    lever.quadraticTo (c.x, c.y + dir * 24.0f, c.x + 5.0f, c.y + dir * 20.0f);
+    lever.lineTo (c.x + 3.5f, c.y);
+    lever.closeSubPath();
+    g.setColour (juce::Colours::black.withAlpha (0.22f));
+    g.fillPath (lever, juce::AffineTransform::translation (1.5f, 2.0f));
+    g.setGradientFill (juce::ColourGradient (p.screwHi, c.x - 5.0f, c.y, p.screwLo, c.x + 5.0f, c.y, false));
+    g.fillPath (lever);
+    g.setColour (p.screwSlot.withAlpha (0.6f));
+    g.strokePath (lever, juce::PathStrokeType (0.8f));
+    g.setColour (p.screwLo);
+    g.fillEllipse (c.x - 4.0f, c.y - 4.0f, 8.0f, 8.0f);
+
+    drawLamp (g, { c.x + 36.0f, c.y }, 6.0f, bypassed ? 0.0f : 1.0f);
+}
+
+//==============================================================================
+void GearButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    getLookAndFeel().drawButtonBackground (g, *this, findColour (juce::TextButton::buttonColourId), over, down);
+    const auto r = getLocalBounds().toFloat();
+    g.setColour (pal().wellText.withAlpha (over || down ? 1.0f : 0.8f));
+    g.fillPath (makeGear (r.getCentreX(), r.getCentreY(), juce::jmin (r.getWidth(), r.getHeight()) * 0.31f));
+}
+
+} // namespace kanna
