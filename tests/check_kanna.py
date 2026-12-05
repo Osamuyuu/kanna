@@ -1,0 +1,789 @@
+"""Measurements of the built Kanna plug-in, hosted by KannaHost (synthetic signals only).
+
+usage: python tests/check_kanna.py <KannaHost executable> <Kanna.vst3 | Kanna.component> <work dir>
+exit code 0 = every check passes
+
+Every signal is rendered through the real plug-in in one KannaHost batch, then the results are compared with
+the analogue curves, with the harmonic amounts the design calls for, and with a model of the signal path
+written here in Python (the same filters and waveshaper, made independently of the C++).
+"""
+import math
+import os
+import subprocess
+import sys
+
+import numpy as np
+import soundfile as sf
+from scipy.signal import butter, lfilter, resample_poly, sosfilt
+
+HOST, PLUGIN, WORK = (os.path.abspath(a) for a in sys.argv[1:4])
+os.makedirs(WORK, exist_ok=True)
+
+RATES = (44100, 48000, 96000)
+LOW, MID, HIGH = 0, 1, 2
+FREQS = ((60.0, 250.0, 400.0), (500.0, 700.0, 1200.0), (5000.0, 10000.0))
+POSITIONS = [(b, i) for b in range(3) for i in range(len(FREQS[b]))]
+BELLS = [(LOW, 1), (LOW, 2), (MID, 0), (MID, 1), (MID, 2)]
+C2 = (0.06, 0.06, 0.04)
+C3 = (0.02, 0.015, 0.0)
+CUT_MAX = 12.0
+CUT_SKEW = math.log(0.5) / math.log(4.0 / 12.0)      # the Cut knob's taper: 4 dB at the middle
+BAND_NAME = ("LOW", "MID", "HIGH")
+fails = 0
+
+
+def check(what, ok, detail=""):
+    global fails
+    fails += 0 if ok else 1
+    print(f"[{'OK  ' if ok else 'FAIL'}] {what}" + (f"  ({detail})" if detail else ""), flush=True)
+
+
+def db(v):
+    return 20.0 * math.log10(max(float(v), 1e-15))
+
+
+def pos_name(b, i):
+    f = FREQS[b][i]
+    return f"{BAND_NAME[b]} {f / 1000:g}k" if f >= 1000 else f"{BAND_NAME[b]} {f:g}"
+
+
+# ------------------------------------------------------------------ parameters as normalised values
+def params(low=None, mid=None, high=None, harm=100.0, output=0.0, bypass=False):
+    """low / mid / high = (frequency index, cut in dB) or None for the default position at 0 dB."""
+    out = []
+    for name, band, n in (("Low", low, 3), ("Mid", mid, 3), ("High", high, 2)):
+        if band is not None:
+            out.append(f"{name} Freq=@{band[0] / (n - 1):.8f}")
+            out.append(f"{name} Cut Amount={cut_norm(band[1])}")
+    out.append(f"Harmonics=@{harm / 200.0:.8f}")
+    out.append(f"Output=@{(output + 12.0) / 24.0:.8f}")
+    out.append(f"Bypass=@{1 if bypass else 0}")
+    return out
+
+
+def cut_norm(cut_db):
+    return f"@{(cut_db / CUT_MAX) ** CUT_SKEW:.8f}"
+
+
+def band_params(b, i, cut, **kw):
+    return params(**{("low", "mid", "high")[b]: (i, cut)}, **kw)
+
+
+# ------------------------------------------------------------------ the batch
+jobs = []          # (tag, args)
+analyses = []      # functions run after the batch
+
+
+def render(tag, x, fs, par, extra=()):
+    """Queues one render; returns its index (see out() / result())."""
+    tag = f"{len(jobs):04d}_{tag}"
+    x = np.asarray(x, dtype=np.float32)
+    sf.write(os.path.join(WORK, tag + "_in.wav"), x, fs, subtype="FLOAT")
+    jobs.append((tag, [os.path.join(WORK, tag + "_in.wav"), os.path.join(WORK, tag + "_out.wav"), *par, *map(str, extra)]))
+    return len(jobs) - 1
+
+
+results = {}
+
+
+def out(k):
+    y, _ = sf.read(os.path.join(WORK, jobs[k][0] + "_out.wav"), dtype="float32", always_2d=True)
+    return y
+
+
+def inp(k):
+    x, _ = sf.read(os.path.join(WORK, jobs[k][0] + "_in.wav"), dtype="float32", always_2d=True)
+    return x
+
+
+def result(k):
+    return results.get(k, {})
+
+
+def run_batch():
+    path = os.path.join(WORK, "jobs.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        for _, args in jobs:
+            f.write("\t".join(args) + "\n")
+    r = subprocess.run([HOST, PLUGIN, "--batch", path], capture_output=True, text=True, timeout=3600,
+                       encoding="utf-8", errors="replace")
+    k = -1
+    for line in r.stdout.splitlines():
+        if line.startswith("format:"):
+            print(line, flush=True)
+        if line.startswith("JOB "):
+            k = int(line.split(":")[0][4:])
+        elif line.startswith("RESULT ") and k >= 0:
+            results[k] = dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv)
+        elif "NO SUCH PARAMETER" in line or "FAILED" in line:
+            print("host:", line, flush=True)
+    done = sum(1 for k in range(len(jobs)) if "latency" in results.get(k, {}))
+    check(f"host rendered all {len(jobs)} jobs", r.returncode == 0 and done == len(jobs),
+          f"{done} done, exit code {r.returncode}" + ("" if r.returncode == 0 else " | " + r.stdout[-400:] + r.stderr[-400:]))
+    return done == len(jobs)
+
+
+def run_single(args):
+    r = subprocess.run([HOST, PLUGIN, *args], capture_output=True, text=True, timeout=600, encoding="utf-8", errors="replace")
+    for line in r.stdout.splitlines():
+        if line.startswith("RESULT "):
+            return dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv)
+    return {}
+
+
+# ------------------------------------------------------------------ signals and analysis
+def sine(fs, f, seconds, amp):
+    t = np.arange(int(round(fs * seconds))) / fs
+    return amp * np.sin(2 * np.pi * f * t)
+
+
+def noise(fs, seconds, rms, seed=1):
+    return np.random.default_rng(seed).standard_normal(int(fs * seconds)) * rms
+
+
+def amp_at(x, fs, f):
+    """Amplitude of the component at f (whole Hz) over the last second."""
+    seg = np.asarray(x[-fs:], dtype=np.float64)
+    t = np.arange(fs) / fs
+    return 2.0 * abs(np.mean(seg * np.exp(-2j * np.pi * f * t)))
+
+
+def spectrum(x, fs):
+    """Amplitude per 1 Hz bin over the last second."""
+    return np.abs(np.fft.rfft(np.asarray(x[-fs:], dtype=np.float64))) / (fs / 2.0)
+
+
+def rms(x):
+    return float(np.sqrt(np.mean(np.asarray(x, dtype=np.float64) ** 2)))
+
+
+def above(x, fs, f):
+    """What is left of x above f (8th order high-pass)."""
+    return sosfilt(butter(8, f, "highpass", fs=fs, output="sos"), np.asarray(x, dtype=np.float64))
+
+
+# ------------------------------------------------------------------ the analogue curves (design section "EQ")
+def analog_gain(b, i, cut, f):
+    """Complex gain of the analogue prototype of position (b, i) at f."""
+    x = np.asarray(f, dtype=np.float64) / FREQS[b][i]
+    if b == HIGH:
+        G = 10.0 ** (-cut / 20.0)
+        return (G * 1j * x + math.sqrt(G)) / (1j * x + math.sqrt(G))
+    if b == LOW and i == 0:
+        G = 10.0 ** (-cut / 20.0)
+        return (1j * x + math.sqrt(G)) / (1j * x + 1.0 / math.sqrt(G))
+    A, Q = 10.0 ** (-cut / 40.0), 0.7
+    return (1 - x * x + 1j * x * A / Q) / (1 - x * x + 1j * x / (A * Q))
+
+
+# ------------------------------------------------------------------ model of the signal path
+def rbj(kind, f, fs, Q=0.70710678):
+    w = 2 * np.pi * f / fs
+    al, c = np.sin(w) / (2 * Q), np.cos(w)
+    if kind == "hp":
+        b = [(1 + c) / 2, -(1 + c), (1 + c) / 2]
+    elif kind == "lp":
+        b = [(1 - c) / 2, 1 - c, (1 - c) / 2]
+    else:
+        b = [al, 0.0, -al]
+    a = [1 + al, -2 * c, 1 - al]
+    return np.array(b) / a[0], np.array(a) / a[0]
+
+
+def filt(kind, f, fs, x, Q=0.70710678):
+    b, a = rbj(kind, f, fs, Q)
+    return lfilter(b, a, x)
+
+
+def eq_ba(b, i, cut, fs):
+    fc = FREQS[b][i]
+    if b == HIGH or (b == LOW and i == 0):
+        G = 10.0 ** (-cut / 20.0)
+        low = b == LOW
+        gs = 1.0 / G if low else G
+        xn2 = (fs / (2 * fc)) ** 2
+        t = math.tan(math.pi * fc / fs) * math.sqrt(gs * (xn2 - 1) / (xn2 + gs))
+        gn = math.sqrt((gs * gs * xn2 + gs) / (xn2 + gs))
+        k = G if low else 1.0
+        return [k * (t + gn) / (t + 1), k * (t - gn) / (t + 1)], [1.0, (t - 1) / (t + 1)]
+    A, Q = 10.0 ** (-cut / 40.0), 0.7
+    w = 2 * np.pi * fc / fs
+    al, c = np.sin(w) / (2 * Q), np.cos(w)
+    a0 = 1 + al / A
+    return [(1 + al * A) / a0, -2 * c / a0, (1 - al * A) / a0], [1.0, -2 * c / a0, (1 - al / A) / a0]
+
+
+def follower(x, release, fs):
+    g = math.exp(-1.0 / (release * fs))
+    y = np.empty(len(x))
+    e = 0.0
+    for k, v in enumerate(np.abs(x)):
+        e *= g
+        if v > e:
+            e = v
+        y[k] = e
+    return y
+
+
+def onepole(x, tau, fs):
+    a = 1 - math.exp(-1.0 / (tau * fs))
+    return lfilter([a], [1, -(1 - a)], x)
+
+
+def shaper(s, b, fsrc, fs):
+    os_ = 2 if fs < 88200 else 1
+    if os_ == 2:
+        s = resample_poly(s, 2, 1)
+    fs2 = fs * os_
+    env = np.maximum(follower(s, 0.3, fs2), 1e-4)
+    h = (C2[b] / 0.7597) * 2 * s * s / env
+    if C3[b] != 0:
+        h = h + (C3[b] / 0.9412) * (4 * s ** 3 - 3 * s * onepole(2 * s * s, 0.03, fs2)) / (env * env)
+    h = filt("hp", 1.5 * fsrc, fs2, filt("hp", 1.5 * fsrc, fs2, h))
+    return resample_poly(h, 1, 2) if os_ == 2 else h
+
+
+def model(x, fs, low=None, mid=None, high=None, harm=1.0):
+    """EQ + harmonics of a mono signal; returns (output, harmonics alone)."""
+    y = np.asarray(x, dtype=np.float64)
+    hsum = np.zeros(len(y))
+    for b, band in ((LOW, low), (MID, mid), (HIGH, high)):
+        if band is None or band[1] == 0:
+            continue
+        i, cut = band
+        fc = FREQS[b][i]
+        num, den = eq_ba(b, i, cut, fs)
+        o = lfilter(num, den, y)
+        d = y - o
+        if b == HIGH:
+            car = y
+            for _ in range(2):
+                car = filt("bp", fc / 2, fs, car, 1.0)
+            for _ in range(2):
+                car = filt("lp", 0.75 * fc, fs, car)
+            env_c, env_d = follower(car, 0.05, fs), follower(d, 0.05, fs)
+            s = onepole(np.minimum(1.0, env_d / np.maximum(env_c, 1e-6)), 0.03, fs) * car
+            fsrc = fc / 2
+        else:
+            s = 1.25 * filt("lp", fc * math.sqrt(2), fs, filt("hp", fc / math.sqrt(2), fs, d))
+            fsrc = fc
+        hsum += shaper(s, b, fsrc, fs)
+        y = o
+    return y + harm * hsum, hsum
+
+
+# ====================================================================================================
+print(f"Kanna measurements: {os.path.basename(PLUGIN)} in {os.path.basename(HOST)}", flush=True)
+
+# ---------------------------------------------------------------- M1 no cut = the input, bit for bit
+def m1():
+    runs = []
+    for fs in (44100, 48000, 96000, 192000):
+        for name, x in (("noise", noise(fs, 0.5, 0.2)), ("sine", sine(fs, 997, 0.5, 0.5))):
+            for dbl in (False, True):
+                runs.append((fs, name, dbl, render(f"m1_{fs}_{name}_{'d' if dbl else 'f'}", x, fs,
+                                                   params(harm=200.0), ("--double",) if dbl else ())))
+    def go():
+        bad = [f"{fs} {name} {'double' if dbl else 'float'}" for fs, name, dbl, k in runs
+               if not np.array_equal(inp(k), out(k)) or (dbl and result(k).get("double") != "1")]
+        check("M1 no cut (Harmonics 200 %): output = input bit for bit from the first sample, float and double, 44.1-192 kHz",
+              not bad, ", ".join(bad) if bad else f"{len(runs)} renders")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M2-M5 latency, curves
+def m2_to_m5():
+    N = 65536
+    runs = []
+    for fs in RATES:
+        x = np.zeros(N)
+        x[100] = 0.5
+        for b, i in POSITIONS:
+            for cut in (3.0, 6.0, 12.0):
+                runs.append((fs, b, i, cut, render(f"m3_{fs}_{b}{i}_{int(cut)}", x, fs, band_params(b, i, cut, harm=0.0))))
+    lat = [render(f"m2_{fs}", np.concatenate([np.zeros(1000), [0.5], np.zeros(3000)]), fs,
+                  params(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0))) for fs in RATES]
+
+    def go():
+        ok = all(result(k).get("latency") == "0" and int(np.argmax(np.abs(out(k)[:, 0]))) == 1000
+                 and float(np.max(np.abs(out(k)[:1000, 0]))) == 0.0 for k in lat)
+        check("M2 latency: reported 0 samples, an impulse comes out at the sample it went in", ok,
+              "reported " + "/".join(result(k).get("latency", "?") for k in lat))
+        worst = {"bell": 0.0, "shelf": 0.0}
+        worst_at = {"bell": "", "shelf": ""}
+        ref_err = 0.0
+        over = -200.0
+        for fs, b, i, cut, k in runs:
+            y = out(k)[:, 0].astype(np.float64)
+            H = np.fft.rfft(y) / (0.5 * np.exp(-2j * np.pi * np.arange(N // 2 + 1) * 100 / N))
+            f = np.arange(N // 2 + 1) * fs / N
+            sel = (f >= 20) & (f <= 20000)
+            got = 20 * np.log10(np.abs(H[sel]))
+            want = 20 * np.log10(np.abs(analog_gain(b, i, cut, f[sel])))
+            kind = "shelf" if (b == HIGH or (b == LOW and i == 0)) else "bell"
+            e = float(np.max(np.abs(got - want)))
+            if e > worst[kind]:
+                worst[kind], worst_at[kind] = e, f"{pos_name(b, i)} -{cut:g} dB at {fs} Hz"
+            over = max(over, float(np.max(20 * np.log10(np.abs(H[1:]) + 1e-30))))
+            fc = FREQS[b][i]
+            n = np.arange(N)
+            at_fc = abs(np.sum(y * np.exp(-2j * np.pi * fc * (n - 100) / fs))) / 0.5
+            ref_err = max(ref_err, abs(db(at_fc) - (-cut / 2 if kind == "shelf" else -cut)))
+        check("M3 bells follow the analogue curve within 0.2 dB (20 Hz - 20 kHz, 3 / 6 / 12 dB, 3 rates)", worst["bell"] <= 0.2,
+              f"worst {worst['bell']:.3f} dB: {worst_at['bell']}")
+        check("M3 shelves follow the analogue curve within 0.5 dB", worst["shelf"] <= 0.5,
+              f"worst {worst['shelf']:.3f} dB: {worst_at['shelf']}")
+        check("M4 at the named frequency: bell = -cut, shelf = -cut / 2, within 0.1 dB", ref_err <= 0.1, f"worst {ref_err:.4f} dB")
+        check("M5 cut only: no frequency is raised by more than 0.01 dB", over <= 0.01, f"highest gain {over:+.4f} dB")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M6 harmonics of the bells = the table
+def tone_levels(k, fs, f, a, orders=(2, 3)):
+    y = out(k)[:, 0]
+    return [db(amp_at(y, fs, f * n) / a) for n in orders]
+
+
+def m6_m10():
+    a = 10 ** (-12 / 20)
+    runs = []
+    for fs in RATES:
+        for b, i in BELLS:
+            for cut in (1.0, 3.0, 6.0, 9.0, 12.0):
+                fc = int(FREQS[b][i])
+                runs.append((fs, b, i, cut, fc, render(f"m6_{fs}_{b}{i}_{int(cut)}", sine(fs, fc, 2.5, a), fs, band_params(b, i, cut))))
+    low60 = [(fs, f, render(f"m10_{fs}_low60_{f}", sine(fs, f, 3.0, a), fs, band_params(LOW, 0, 12.0)))
+             for fs in RATES for f in (30, 60)]
+
+    def go():
+        worst, worst_at, high_order = 0.0, "", -300.0
+        print("   bells, tone at the centre, relative to the input tone (48 kHz):  cut | LOW 250 H2 H3 | MID 700 H2 H3 | expected LOW / MID")
+        for cut in (1.0, 3.0, 6.0, 9.0, 12.0):
+            row = []
+            for b, i in ((LOW, 1), (MID, 1)):
+                k = next(k for fs, bb, ii, c, fc, k in runs if fs == 48000 and (bb, ii, c) == (b, i, cut))
+                row += tone_levels(k, 48000, int(FREQS[b][i]), a)
+            r = 1 - 10 ** (-cut / 20)
+            print(f"     -{cut:4.1f} dB | {row[0]:6.1f} {row[1]:6.1f} | {row[2]:6.1f} {row[3]:6.1f} | "
+                  f"{db(C2[LOW] * r):6.1f} {db(C3[LOW] * r):6.1f} / {db(C2[MID] * r):6.1f} {db(C3[MID] * r):6.1f}")
+        for fs, b, i, cut, fc, k in runs:
+            r = 1 - 10 ** (-cut / 20)
+            h2, h3 = tone_levels(k, fs, fc, a)
+            for got, want, n in ((h2, db(C2[b] * r), 2), (h3, db(C3[b] * r), 3)):
+                if abs(got - want) > worst:
+                    worst, worst_at = abs(got - want), f"{pos_name(b, i)} -{cut:g} dB H{n} at {fs} Hz: {got:.2f}, expected {want:.2f}"
+            sp = spectrum(out(k)[:, 0], fs)
+            sp[[0, fc, 2 * fc, 3 * fc]] = 0.0
+            high_order = max(high_order, db(np.max(sp) / a))
+        check("M6 bells: 2nd and 3rd harmonic = c2, c3 x the removed part, within 1 dB of the table (1 / 3 / 6 / 9 / 12 dB)",
+              worst <= 1.0, f"worst {worst:.2f} dB: {worst_at}")
+        check("M10 bells: everything else (4th and higher, anything not harmonic) at least 60 dB under the tone",
+              high_order <= -60.0, f"strongest {high_order:.1f} dB")
+        w60 = -300.0
+        for fs, f, k in low60:
+            sp = spectrum(out(k)[:, 0], fs)
+            sp[[0, f, 2 * f, 3 * f]] = 0.0
+            w60 = max(w60, db(np.max(sp) / a))
+        check("M10 LOW 60 (30 and 60 Hz tones, 12 dB): everything else at least 55 dB under the tone", w60 <= -55.0, f"strongest {w60:.1f} dB")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M6b / M7 / M13b against the model
+def m_model():
+    a = 10 ** (-12 / 20)
+    off = []       # bells, off centre
+    for fs in RATES:
+        for b, i in BELLS:
+            for ratio in (0.75, 1.3):
+                f = int(round(FREQS[b][i] * ratio))
+                x = sine(fs, f, 2.5, a)
+                off.append((fs, b, i, f, x, render(f"m6b_{fs}_{b}{i}_{f}", x, fs, band_params(b, i, 6.0))))
+    low60 = []
+    for fs in RATES:
+        for f in (30, 45, 60, 90):
+            for cut in (3.0, 6.0, 12.0):
+                x = sine(fs, f, 3.0, a)
+                low60.append((fs, f, cut, x, render(f"m7_{fs}_low60_{f}_{int(cut)}", x, fs, band_params(LOW, 0, cut))))
+    high = []
+    for fs in RATES:
+        for i in (0, 1):
+            fc = int(FREQS[HIGH][i])
+            for cut in (3.0, 6.0, 12.0):
+                x = sine(fs, fc // 2, 2.5, a) + sine(fs, int(1.2 * fc), 2.5, a)
+                high.append((fs, i, cut, fc, x, render(f"m7_{fs}_high{i}_{int(cut)}", x, fs, band_params(HIGH, i, cut))))
+    chord = []
+    a18 = 10 ** (-18 / 20)
+    for fs in RATES:
+        for f1, f2 in ((400, 1300), (500, 1300)):
+            x = sine(fs, f1, 2.5, a18) + sine(fs, f2, 2.5, a18)
+            chord.append((fs, f1, f2, x, render(f"m13b_{fs}_{f1}_{f2}", x, fs, band_params(MID, 1, 6.0))))
+
+    def go():
+        worst, worst_at, order_ok = 0.0, "", True
+        for fs, b, i, f, x, k in off:
+            y = out(k)[:, 0]
+            ref, _ = model(x, fs, **{("low", "mid", "high")[b]: (i, 6.0)})
+            lv = [db(amp_at(y, fs, f * n) / a) for n in (2, 3)]
+            for n in (2, 3):
+                e = abs(lv[n - 2] - db(amp_at(ref, fs, f * n) / a))
+                if e > worst:
+                    worst, worst_at = e, f"{pos_name(b, i)} tone {f} Hz H{n} at {fs} Hz"
+            order_ok = order_ok and lv[0] >= lv[1]
+        check("M6b bells, tone at 0.75x and 1.3x the centre (6 dB): 2nd and 3rd within 1.5 dB of the model", worst <= 1.5,
+              f"worst {worst:.2f} dB: {worst_at}")
+        check("M6b ... and the 2nd harmonic is the stronger one", order_ok)
+
+        worst, worst_at, order_ok = 0.0, "", True
+        print("   LOW 60 (shelf), relative to the input tone (48 kHz):  tone, cut | H2 H3 | model H2 H3")
+        for fs, f, cut, x, k in low60:
+            y = out(k)[:, 0]
+            ref, _ = model(x, fs, low=(0, cut))
+            lv = [db(amp_at(y, fs, f * n) / a) for n in (2, 3)]
+            mv = [db(amp_at(ref, fs, f * n) / a) for n in (2, 3)]
+            if fs == 48000:
+                print(f"     {f:3d} Hz -{cut:4.1f} dB | {lv[0]:6.1f} {lv[1]:6.1f} | {mv[0]:6.1f} {mv[1]:6.1f}")
+            for n in (0, 1):
+                if abs(lv[n] - mv[n]) > worst:
+                    worst, worst_at = abs(lv[n] - mv[n]), f"{f} Hz -{cut:g} dB H{n + 2} at {fs} Hz"
+            order_ok = order_ok and lv[0] >= lv[1]
+        check("M7 LOW 60, tones at 30 / 45 / 60 / 90 Hz, 3 / 6 / 12 dB: 2nd and 3rd within 1.5 dB of the model", worst <= 1.5,
+              f"worst {worst:.2f} dB: {worst_at}")
+        check("M7 ... and the 2nd harmonic is the stronger one at all four", order_ok)
+
+        worst, worst_at, third = 0.0, "", -300.0
+        print("   HIGH (carrier at half the corner + a tone at 1.2x the corner), relative to one input tone (48 kHz):  position, cut | H2 of the carrier | model")
+        for fs, i, cut, fc, x, k in high:
+            y = out(k)[:, 0]
+            ref, _ = model(x, fs, high=(i, cut))
+            # the 2nd harmonic of the carrier lands on the corner frequency, where the input has nothing
+            got, want = db(amp_at(y, fs, fc) / a), db(amp_at(ref, fs, fc) / a)
+            if fs == 48000:
+                print(f"     {pos_name(HIGH, i):9s} -{cut:4.1f} dB | {got:6.1f} | {want:6.1f}")
+            if abs(got - want) > worst:
+                worst, worst_at = abs(got - want), f"{pos_name(HIGH, i)} -{cut:g} dB at {fs} Hz: {got:.2f}, model {want:.2f}"
+            third = max(third, db(amp_at(y, fs, 3 * fc // 2) / a))
+        check("M7 HIGH 5k / 10k, 3 / 6 / 12 dB: 2nd harmonic of the carrier within 1.5 dB of the model", worst <= 1.5,
+              f"worst {worst:.2f} dB: {worst_at}")
+        check("M7 HIGH makes no 3rd harmonic (1.5x the corner at least 70 dB under the tone)", third <= -70.0, f"strongest {third:.1f} dB")
+
+        worst, worst_at, diff_ok = 0.0, "", True
+        for fs, f1, f2, x, k in chord:
+            y = out(k)[:, 0]
+            ref, _ = model(x, fs, mid=(1, 6.0))
+            lv = {}
+            for name, f in (("difference", f2 - f1), ("sum", f1 + f2)):
+                got, want = db(amp_at(y, fs, f) / a18), db(amp_at(ref, fs, f) / a18)
+                lv[name] = got
+                if abs(got - want) > worst:
+                    worst, worst_at = abs(got - want), f"{f1}+{f2} Hz {name} tone at {fs} Hz: {got:.2f}, model {want:.2f}"
+            diff_ok = diff_ok and lv["difference"] <= lv["sum"]
+            if fs == 48000:
+                print(f"   MID 700 -6 dB, {f1} + {f2} Hz: difference tone ({f2 - f1} Hz) {lv['difference']:.1f} dB, "
+                      f"sum tone {lv['sum']:.1f} dB relative to each tone (a difference tone above the high-pass is not removed)")
+        check("M13b two tones far apart (400 + 1300, 500 + 1300 Hz, MID 700): sum and difference tone within 1.5 dB of the model",
+              worst <= 1.5, f"worst {worst:.2f} dB: {worst_at}")
+        check("M13b ... and the difference tone is not stronger than the sum tone", diff_ok)
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M8 more cut = more harmonics
+def m8():
+    a = 10 ** (-12 / 20)
+    runs = []
+    for fs in RATES:
+        for b, i in POSITIONS:
+            fc = int(FREQS[b][i])
+            x = sine(fs, fc // 2, 2.5, a) + sine(fs, int(1.2 * fc), 2.5, a) if b == HIGH else sine(fs, fc, 2.5, a)
+            f0 = fc // 2 if b == HIGH else fc
+            for cut in range(0, 13):
+                runs.append((fs, b, i, cut, f0, render(f"m8_{fs}_{b}{i}_{cut}", x, fs, band_params(b, i, float(cut)))))
+
+    def go():
+        bad, zero_bad = [], []
+        table = {}
+        for fs in RATES:
+            for b, i in POSITIONS:
+                rows = sorted((cut, k, f0) for f, bb, ii, cut, f0, k in runs if (f, bb, ii) == (fs, b, i))
+                orders = (2,) if b == HIGH else (2, 3)
+                lv = np.array([[amp_at(out(k)[:, 0], fs, f0 * n) / a for n in orders] for cut, k, f0 in rows])
+                k0 = rows[0][1]
+                if np.array_equal(inp(k0), out(k0)):
+                    lv[0] = 0.0          # the output is the input: no harmonics at all
+                else:
+                    zero_bad.append(f"{pos_name(b, i)} at {fs} Hz")
+                if fs == 48000:
+                    table[(b, i)] = lv
+                # "smaller" = by more than 0.01 dB (HIGH levels off once more is removed than the carrier holds)
+                if np.any(lv[1:] < lv[:-1] * 0.99885):
+                    bad.append(f"{pos_name(b, i)} at {fs} Hz")
+        print("   harmonics against the cut, relative to the input tone, dB (48 kHz; '-' = exactly none)")
+        print("     cut  | " + " | ".join(f"{pos_name(b, i):>13s}" for b, i in POSITIONS))
+        print("          | " + " | ".join("    H2     H3" if b != HIGH else "    H2       " for b, i in POSITIONS))
+        for cut in range(0, 13):
+            cells = []
+            for b, i in POSITIONS:
+                v = table[(b, i)][cut]
+                txt = [f"{db(x):6.1f}" if x > 0 else "     -" for x in v]
+                cells.append(" ".join(txt) + ("       " if b == HIGH else ""))
+            print(f"     {-cut:3d}  | " + " | ".join(cells))
+        check("M8 every position: the harmonics never get smaller as the cut goes from 0 to 12 dB in 1 dB steps", not bad, ", ".join(bad))
+        check("M8 ... and at 0 dB there are exactly none (output = input)", not zero_bad, ", ".join(zero_bad))
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M9 level independent, M15 Harmonics knob
+def m9_m15():
+    fs = 48000
+    lv = [(L, render(f"m9_{-L}", sine(fs, 700, 2.5, 10 ** (L / 20)), fs, band_params(MID, 1, 6.0))) for L in (-6, -24, -48)]
+    hm = [(h, render(f"m15_{int(h)}", sine(fs, 700, 2.5, 0.25), fs, band_params(MID, 1, 6.0, harm=h))) for h in (50.0, 100.0, 200.0, 0.0)]
+
+    def go():
+        v = np.array([tone_levels(k, fs, 700, 10 ** (L / 20)) for L, k in lv])
+        spread = float(np.max(np.max(v, axis=0) - np.min(v, axis=0)))
+        check("M9 the same harmonic ratios at -6, -24 and -48 dBFS (MID 700, 6 dB): within 0.5 dB", spread <= 0.5,
+              "H2 " + " / ".join(f"{x:.2f}" for x in v[:, 0]) + " dB, H3 " + " / ".join(f"{x:.2f}" for x in v[:, 1]) + " dB")
+        h2 = {h: db(amp_at(out(k)[:, 0], fs, 1400) / 0.25) for h, k in hm}
+        check("M15 Harmonics 50 % = -6 dB, 200 % = +6 dB against 100 %, within 0.3 dB",
+              abs(h2[50.0] - h2[100.0] + 6.02) <= 0.3 and abs(h2[200.0] - h2[100.0] - 6.02) <= 0.3,
+              f"{h2[50.0] - h2[100.0]:+.2f} / {h2[200.0] - h2[100.0]:+.2f} dB")
+        check("M15 Harmonics 0 % = the cut alone (2nd harmonic at least 120 dB under the tone)", h2[0.0] <= -120.0, f"{h2[0.0]:.1f} dB")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M11 the harmonics do not change the curve
+def m11():
+    tones = (60, 125, 250, 350, 500, 700, 1000, 1400, 2500, 5000, 10000)
+    runs = []
+    for fs in RATES:
+        x = np.concatenate([sine(fs, f, 1.0, 10 ** (-12 / 20)) for f in tones])
+        par = dict(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0))
+        runs.append((fs, render(f"m11_{fs}_0", x, fs, params(harm=0.0, **par)), render(f"m11_{fs}_100", x, fs, params(harm=100.0, **par))))
+
+    def go():
+        worst = 0.0
+        for fs, k0, k1 in runs:
+            for n, f in enumerate(tones):
+                seg0, seg1 = out(k0)[n * fs:(n + 1) * fs, 0], out(k1)[n * fs:(n + 1) * fs, 0]
+                half = fs // 2          # whole cycles of every tone
+                t = np.arange(half) / fs
+                a0 = abs(np.mean(seg0[half:] * np.exp(-2j * np.pi * f * t)))
+                a1 = abs(np.mean(seg1[half:] * np.exp(-2j * np.pi * f * t)))
+                worst = max(worst, abs(db(a1 / a0)))
+        check("M11 response to the tone itself is the same with Harmonics at 0 % and 100 % (11 tones, all bands at 6 dB): within 0.1 dB",
+              worst <= 0.1, f"worst {worst:.4f} dB")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M12 aliasing
+def m12():
+    fs = 44100
+    a = 10 ** (-12 / 20)
+    runs = [(f1, f2, render(f"m12_{f1}_{f2}", sine(fs, f1, 2.5, a) + sine(fs, f2, 2.5, a), fs, band_params(HIGH, 1, 12.0)))
+            for f1, f2 in ((5000, 12000), (11500, 12000))]
+
+    def go():
+        low, top = -300.0, -300.0
+        for f1, f2, k in runs:
+            sp = spectrum(out(k)[:, 0], fs)
+            legit = {abs(m * f1 + n * f2) for m in range(-3, 4) for n in range(-3, 4) if abs(m) + abs(n) <= 3}
+            for f in legit:
+                if f <= fs // 2:
+                    sp[max(0, f - 1):f + 2] = 0.0
+            low = max(low, db(np.max(sp[:19000])))
+            top = max(top, db(np.max(sp[19000:])))
+        check("M12 aliasing at 44.1 kHz (HIGH 10k, 12 dB; 5 k + 12 k and 11.5 k + 12 k): nothing folded back below 19 kHz above -90 dBFS",
+              low <= -90.0, f"strongest {low:.1f} dBFS")
+        check("M12 ... and between 19 and 22.05 kHz nothing above -70 dBFS", top <= -70.0, f"strongest {top:.1f} dBFS")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M13 difference tone, M14 hiss
+def m13_m14():
+    a = 10 ** (-18 / 20)
+    d = [(fs, render(f"m13_{fs}", sine(fs, 220, 2.5, a) + sine(fs, 277, 2.5, a), fs, band_params(LOW, 1, 6.0))) for fs in RATES]
+    hiss = []
+    for fs in RATES:
+        x = sosfilt(butter(16, 10500, "highpass", fs=fs, output="sos"), noise(fs, 3.0, 0.3, seed=5))
+        x *= 0.1 / rms(x)
+        hiss.append((fs, render(f"m14_{fs}_0", x, fs, band_params(HIGH, 1, 12.0, harm=0.0)),
+                     render(f"m14_{fs}_100", x, fs, band_params(HIGH, 1, 12.0, harm=100.0))))
+
+    def go():
+        w = max(db(amp_at(out(k)[:, 0], fs, 57)) for fs, k in d)
+        check("M13 220 + 277 Hz (-18 dBFS each, LOW 250 at 6 dB): the 57 Hz difference tone stays under -90 dBFS", w <= -90.0, f"{w:.1f} dBFS")
+        w = -300.0
+        for fs, k0, k1 in hiss:
+            x = inp(k0)[fs:, 0]
+            w = max(w, db(rms(out(k1)[fs:, 0].astype(np.float64) - out(k0)[fs:, 0]) / rms(x)))
+        check("M14 hiss alone (noise above 10 kHz, HIGH 10k at 12 dB): what the harmonics add is at least 60 dB under the input", w <= -60.0,
+              f"{w:.1f} dB")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M17 frequency switch, M18 zipper, M20 bypass, M21 back to no cut
+def m17_m18_m20_m21():
+    sw = []
+    for fs in RATES:
+        for f in (100, 300):
+            x = sine(fs, f, 3.0, 0.25)
+            k = render(f"m17_{fs}_{f}", x, fs, band_params(LOW, 0, 12.0, harm=0.0),
+                       ("--change", 1.0, "Low Freq=@0.5", "--change", 1.5, "Low Freq=@1", "--change", 2.0, "Low Freq=@0"))
+            sw.append((fs, f, k))
+    zip_ = [(fs, render(f"m18_{fs}", sine(fs, 1000, 2.0, 0.25), fs, band_params(MID, 2, 0.0, harm=0.0),
+                        ("--block", 64, "--ramp", "Mid Cut Amount", 0, 1, 1.0, 1.05))) for fs in RATES]
+    byp = [(fs, render(f"m20_{fs}", sine(fs, 300, 2.0, 0.25), fs, params(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0)),
+                       ("--change", 1.0, "Bypass=@1"))) for fs in RATES]
+    back = []
+    for fs in RATES:
+        x = noise(fs, 2.0, 0.1, seed=3)
+        back.append((fs, render(f"m21_{fs}", x, fs, params(low=(0, 6.0), mid=(1, 6.0), high=(1, 6.0), harm=200.0),
+                                ("--change", 1.0, "Low Cut Amount=@0", "--change", 1.0, "Mid Cut Amount=@0", "--change", 1.0, "High Cut Amount=@0"))))
+
+    def go():
+        w, moved = -300.0, True
+        for fs, f, k in sw:
+            y = out(k)[:, 0]
+            w = max(w, db(rms(above(y, fs, 3000)[int(0.5 * fs):]) / rms(y)))
+            lv = [db(rms(y[int(t * fs):int((t + 0.4) * fs)]) / (0.25 / math.sqrt(2))) for t in (0.5, 1.1, 1.6, 2.1)]
+            want = [db(abs(analog_gain(LOW, i, 12.0, f))) for i in (0, 1, 2, 0)]
+            moved = moved and all(abs(g - x) < 0.5 for g, x in zip(lv, want))
+        check("M17 switching LOW 60 -> 250 -> 400 -> 60 under a 100 / 300 Hz tone (12 dB): energy above 3 kHz under -90 dB", w <= -90.0, f"{w:.1f} dB")
+        check("M17 ... and each position's cut is in effect after the switch", moved)
+        w = -300.0
+        for fs, k in zip_:
+            y = out(k)[int(0.9 * fs):int(1.3 * fs), 0].astype(np.float64)
+            sp = np.abs(np.fft.rfft(y * np.hanning(len(y))))
+            f = np.arange(len(sp)) * fs / len(y)
+            w = max(w, db(np.max(sp[np.abs(f - 1000) > 2000]) / np.max(sp)))
+            tail = out(k)[-fs // 2:, 0].astype(np.float64)
+            end = db(2 * abs(np.mean(tail * np.exp(-2j * np.pi * 1000 * np.arange(len(tail)) / fs))) / 0.25)
+            w = max(w, -300.0 if abs(end - db(abs(analog_gain(MID, 2, 12.0, 1000.0)))) < 0.3 else 0.0)
+        check("M18 MID 1.2k cut automated 0 -> 12 dB in 50 ms under a 1 kHz tone: no zipper sidebands (beyond 2 kHz from the tone) above -80 dB",
+              w <= -80.0, f"{w:.1f} dB")
+        same, click = True, -300.0
+        for fs, k in byp:
+            x, y = inp(k)[:, 0], out(k)[:, 0]
+            same = same and np.array_equal(x[int(1.05 * fs):], y[int(1.05 * fs):]) and not np.array_equal(x[:fs], y[:fs])
+            click = max(click, db(rms(above(y, fs, 3000)[int(0.5 * fs):]) / rms(y)))
+        check("M20 Bypass: 50 ms after switching it on the output is the input bit for bit", same)
+        check("M20 ... and the switch makes no click (energy above 3 kHz under -80 dB, 300 Hz tone)", click <= -80.0, f"{click:.1f} dB")
+        same = all(np.array_equal(inp(k)[int(1.3 * fs):], out(k)[int(1.3 * fs):]) and not np.array_equal(inp(k)[:fs], out(k)[:fs]) for fs, k in back)
+        check("M21 all cuts back to 0 (Harmonics 200 %): 300 ms later the output is the input bit for bit", same)
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M19 Output, M22 float / double, M23 block sizes, M26 state, M27 stereo
+def m19_to_m27():
+    fs = 48000
+    outp = [(g, render(f"m19_{int(g)}", sine(fs, 1000, 1.0, 0.1), fs, params(output=g))) for g in (-12.0, 0.0, 12.0)]
+    cut_all = dict(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0))
+    prec = []
+    for r in RATES:
+        x = noise(r, 2.0, 0.1, seed=11)
+        prec.append((r, render(f"m22_{r}_f", x, r, params(**cut_all)), render(f"m22_{r}_d", x, r, params(**cut_all), ("--double",))))
+    x = noise(fs, 2.0, 0.1, seed=12)
+    blocks = [(n, render(f"m23_{n}", x, fs, params(**cut_all), ("--block", n))) for n in (512, 1, 17, 4096)]
+    blocks.append(("random 1-512", render("m23_random", x, fs, params(**cut_all), ("--block", 512, "--random"))))
+    state = render("m26", noise(fs, 0.2, 0.1), fs,
+                   ["Low Freq=@1", "Low Cut Amount=@0.3", "Mid Freq=@0.5", "Mid Cut Amount=@0.71", "High Freq=@0", "High Cut Amount=@0.44",
+                    "Harmonics=@0.37", "Output=@0.61", "Bypass=@1"], ("--state",))
+    lr = np.stack([sine(fs, 700, 2.0, 0.25), np.zeros(2 * fs)], axis=1)
+    k_lr = render("m27_lr", lr, fs, band_params(MID, 1, 6.0))
+    two = np.stack([sine(fs, 700, 2.0, 0.25), sine(fs, 250, 2.0, 0.2)], axis=1)
+    par0 = params(harm=0.0, **cut_all)
+    k_two = render("m27_two", two, fs, par0)
+    k_l = render("m27_l", two[:, 0], fs, par0)
+    k_r = render("m27_r", two[:, 1], fs, par0)
+    same = np.stack([x, x], axis=1)
+    k_st = render("m27_same", same, fs, params(**cut_all))
+    k_mono = render("m27_mono", x, fs, params(**cut_all))
+
+    def go():
+        e = max(abs(db(amp_at(out(k)[:, 0], fs, 1000) / 0.1) - g) for g, k in outp)
+        check("M19 Output -12 / 0 / +12 dB within 0.05 dB", e <= 0.05, f"worst {e:.4f} dB")
+        w = max(db(np.max(np.abs(out(a).astype(np.float64) - out(b)))) for r, a, b in prec)
+        ok = all(result(b).get("double") == "1" for r, a, b in prec)
+        check("M22 32-bit and 64-bit processing give the same output (difference under -120 dBFS)", w <= -120.0 and ok, f"{w:.1f} dBFS")
+        ref = out(blocks[0][1]).astype(np.float64)
+        w = max(db(np.max(np.abs(out(k) - ref))) for n, k in blocks[1:])
+        check("M23 host block sizes 1 / 17 / 4096 / random against 512: difference under -120 dBFS", w <= -120.0, f"{w:.1f} dBFS")
+        r = result(state)
+        check("M26 state: saved and loaded into a new instance, all parameters come back", r.get("statemism") == "0" and r.get("nparams") == "9",
+              f"{r.get('nparams')} parameters, {r.get('statemism')} mismatches")
+        check("M26 parameter names as the host sees them",
+              r.get("names") == "Low_Freq|Low_Cut_Amount|Mid_Freq|Mid_Cut_Amount|High_Freq|High_Cut_Amount|Harmonics|Output|Bypass|", r.get("names", ""))
+        check("M2 tail length reported to the host: 0.05 s", r.get("tail") == "0.05" or r.get("tail") == "0.050", r.get("tail", "?"))
+        silent = db(np.max(np.abs(out(k_lr)[:, 1])))
+        check("M27 a tone on the left only: the right output stays silent", silent <= -140.0, f"{silent:.1f} dBFS")
+        w = max(db(np.max(np.abs(out(k_two)[:, 0] - out(k_l)[:, 0]))), db(np.max(np.abs(out(k_two)[:, 1] - out(k_r)[:, 0]))))
+        check("M27 different signals left and right = each processed alone (no crosstalk in the EQ)", w <= -120.0, f"{w:.1f} dBFS")
+        w = max(db(np.max(np.abs(out(k_st)[:, c] - out(k_mono)[:, 0]))) for c in (0, 1))
+        check("M27 mono bus = one channel of the same signal in stereo", w <= -120.0, f"{w:.1f} dBFS")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M24 / M25 silence, extremes, DC
+def m24_m25():
+    deep = params(low=(0, 12.0), mid=(2, 12.0), high=(0, 12.0), harm=200.0)
+    runs = {}
+    for fs in RATES:
+        rng = np.random.default_rng(21)
+        full = rng.uniform(-1.0, 1.0, fs)
+        bad = noise(fs, 2.0, 0.1, seed=22).astype(np.float32)
+        bad[fs // 2] = np.nan
+        bad[fs // 2 + 7] = np.inf
+        bad[fs // 2 + 9] = -np.inf
+        bad[fs // 2 + 30] = 1.0e30
+        runs[fs] = dict(
+            silence=render(f"m24_{fs}_silence", np.zeros(fs), fs, deep),
+            loud=render(f"m24_{fs}_loud", np.concatenate([full, np.zeros(fs)]), fs, deep),
+            dc=render(f"m24_{fs}_dc", np.full(2 * fs, 0.5), fs, deep),
+            bad=render(f"m24_{fs}_nan", bad, fs, deep),
+            burst=render(f"m25_{fs}", np.concatenate([sine(fs, 60, 1.0, 0.5), np.zeros(fs)]), fs, band_params(LOW, 0, 12.0)),
+            burst0=render(f"m25_{fs}_0", np.concatenate([sine(fs, 60, 1.0, 0.5), np.zeros(fs)]), fs, band_params(LOW, 0, 12.0, harm=0.0)))
+
+    def go():
+        finite = all(result(k).get("nonfinite") == "0" for r in runs.values() for k in r.values())
+        check("M24 silence, full-scale noise, DC, and input with NaN / infinity / 1e30 in it: every output sample is finite", finite)
+        w = max(db(np.max(np.abs(out(r["silence"])))) for r in runs.values())
+        check("M24 silence in = silence out", w <= -300.0, f"{w:.1f} dBFS")
+        w = max(db(np.max(np.abs(out(r["loud"])[int(1.3 * fs):]))) for fs, r in runs.items())
+        check("M24 after full-scale noise (all bands at 12 dB, Harmonics 200 %): 300 ms into silence the output is under -140 dBFS", w <= -140.0, f"{w:.1f} dBFS")
+        w = max(db(np.max(np.abs(out(r["bad"])[int(1.5 * fs):]))) for fs, r in runs.items())
+        check("M24 after the NaN / infinity samples the plug-in carries on (output back at signal level)", -30.0 < w < 0.0, f"peak {w:.1f} dBFS")
+        # the harmonics alone = the render minus the same render with Harmonics at 0 % (the shelf's own decay after
+        # the burst is a transient of the EQ, not DC)
+        w = -300.0
+        for fs, r in runs.items():
+            h = out(r["burst"])[:, 0].astype(np.float64) - out(r["burst0"])[:, 0]
+            w = max(w, db(abs(np.mean(h))), db(abs(np.mean(h[:fs]))), db(abs(np.mean(h[fs:]))), db(abs(np.mean(out(r["burst"])[:, 0]))))
+        check("M25 no DC from the harmonics (60 Hz burst, LOW 60 at 12 dB): their mean during and after the burst, and the mean of the whole output, under -90 dBFS",
+              w <= -90.0, f"{w:.1f} dBFS")
+    analyses.append(go)
+
+
+for t in (m1, m2_to_m5, m6_m10, m_model, m8, m9_m15, m11, m12, m13_m14, m17_m18_m20_m21, m19_to_m27, m24_m25):
+    t()
+print(f"rendering {len(jobs)} signals ...", flush=True)
+if run_batch():
+    for go in analyses:
+        go()
+
+    # ---------------------------------------------------------------- M16 speed (on its own: nothing else running in the host)
+    fs = 48000
+    x = np.stack([noise(fs, 20.0, 0.1, seed=31), noise(fs, 20.0, 0.1, seed=32)], axis=1).astype(np.float32)
+    sf.write(os.path.join(WORK, "m16_in.wav"), x, fs, subtype="FLOAT")
+    best = 0.0
+    for attempt in range(3):          # a busy machine: take the best of three
+        r = run_single([os.path.join(WORK, "m16_in.wav"), os.path.join(WORK, "m16_out.wav"),
+                        *params(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0)), "--block", "512"])
+        best = max(best, float(r.get("xrt", 0.0)))
+        if best >= 50.0:
+            break
+    check("M16 speed: stereo 48 kHz, three bands at 6 dB, block 512: at least 50x real time", best >= 50.0, f"{best:.0f}x")
+
+    r = run_single([os.path.join(WORK, "m16_in.wav"), os.path.join(WORK, "m16_out.wav"), "--editor"])
+    check("the plug-in's own editor opens in a host window, runs with audio and closes", "latency" in r)
+
+print("ALL CHECKS PASS" if fails == 0 else f"{fails} CHECK(S) FAILED", flush=True)
+sys.exit(0 if fails == 0 else 1)

@@ -1,0 +1,762 @@
+// Renders the real Kanna editor (same sources as the plug-in) to PNG while feeding audio, and runs
+// interaction tests on it, so the GUI can be checked without a DAW or a window.
+// usage: KannaUiShot out_prefix [settle ms]
+// The tests compare geometry and order, not pixels (fonts and anti-aliasing differ between systems).
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <cmath>
+#include <iostream>
+
+#include "../Source/PluginEditor.h"
+#include "../Source/PluginProcessor.h"
+
+using namespace juce;
+using namespace kanna;
+
+static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
+
+static Image snapshot (Component& c)
+{
+    return c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
+}
+
+static void savePng (Component& c, const File& f)
+{
+    const auto img = snapshot (c);
+    f.deleteFile();
+    FileOutputStream os (f);
+    PNGImageFormat png;
+    png.writeImageToStream (img, os);
+    say ("wrote " + f.getFullPathName() + " (" + String (img.getWidth()) + "x" + String (img.getHeight()) + ")");
+}
+
+// Voice-like test signal: harmonic source with a gliding pitch, syllable envelope, a little noise.
+static AudioBuffer<float> makeSignal (double sr, double seconds)
+{
+    const int n = (int) (sr * seconds);
+    AudioBuffer<float> b (2, n);
+    double ph = 0.0;
+    Random rng (7);
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = i / sr;
+        const double f0 = 180.0 + 40.0 * std::sin (2.0 * MathConstants<double>::pi * 0.4 * t);
+        ph += 2.0 * MathConstants<double>::pi * f0 / sr;
+        double v = 0.0;
+        for (int k = 1; k <= 40; ++k)
+            v += std::sin (k * ph) / std::pow ((double) k, 0.8);
+        const double syl = 0.6 + 0.4 * (0.5 * (1.0 - std::cos (2.0 * MathConstants<double>::pi * std::fmod (t, 0.5) / 0.5)));
+        const float s = (float) (0.12 * v * syl) + 0.004f * (rng.nextFloat() - 0.5f);
+        b.setSample (0, i, s);
+        b.setSample (1, i, s * 0.9f);
+    }
+    return b;
+}
+
+struct GestureCounter : AudioProcessorParameter::Listener
+{
+    void parameterValueChanged (int, float) override {}
+    void parameterGestureChanged (int, bool starting) override { starting ? ++begins : ++ends; }
+    int begins = 0, ends = 0;
+};
+
+static void collectLabels (Component& c, Array<Label*>& out)
+{
+    for (auto* ch : c.getChildren())
+    {
+        if (auto* l = dynamic_cast<Label*> (ch))
+            out.add (l);
+        collectLabels (*ch, out);
+    }
+}
+
+int main (int argc, char* argv[])
+{
+    ScopedJuceInitialiser_GUI init;
+    if (argc < 2) { say ("usage: KannaUiShot out_prefix [settle ms]"); return 1; }
+    const String prefix (argv[1]);
+
+    // the settings the test saves go to a temp file, never to the user's real settings
+    const File realSettings = ThemeManager::getSettingsFile();
+    const bool realExisted = realSettings.existsAsFile();
+    const Time realTime = realSettings.getLastModificationTime();
+    say ("real settings file (not touched): " + realSettings.getFullPathName());
+    const File testRoot = File::getSpecialLocation (File::tempDirectory)
+                              .getChildFile ("KannaUiShot_" + String::toHexString (Random::getSystemRandom().nextInt64()));
+    testRoot.createDirectory();
+    ThemeManager::setSettingsFileForTesting (testRoot.getChildFile ("Kanna.settings"));
+
+    const double sr = 48000.0;
+    const int block = 512;
+    auto signal = makeSignal (sr, 6.0);
+    const int len = signal.getNumSamples();
+
+    auto proc = std::make_unique<KannaAudioProcessor>();
+    proc->setPlayConfigDetails (2, 2, sr, block);
+    proc->prepareToPlay (sr, block);
+    GestureCounter gestures;
+    for (auto* p : proc->getParameters())
+        p->addListener (&gestures);
+
+    std::unique_ptr<AudioProcessorEditor> edOwner (proc->createEditor());
+    auto* ed = dynamic_cast<KannaAudioProcessorEditor*> (edOwner.get());
+    auto* view = &ed->getView();
+
+    int audioPos = 0;
+    auto runAudio = [&] (double seconds)
+    {
+        AudioBuffer<float> buf (2, block);
+        MidiBuffer midi;
+        const int total = (int) (seconds * sr);
+        for (int done = 0; done < total; done += block)
+        {
+            if (audioPos + block > len) audioPos = 0;
+            for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, signal, c, audioPos, block);
+            proc->processBlock (buf, midi);
+            audioPos += block;
+            MessageManager::getInstance()->runDispatchLoopUntil (block * 1000 / (int) sr);   // the editor's timer runs in step
+        }
+    };
+    // how long the message loop runs after each action; "KannaUiShot prefix 5" squeezes it to show that nothing
+    // depends on timers having had time to fire (a slow or busy machine)
+    const int settleMs = argc > 2 ? jmax (1, String (argv[2]).getIntValue()) : 60;
+    auto settle = [&] { MessageManager::getInstance()->runDispatchLoopUntil (settleMs); view->runTimerNow(); };
+    auto param = [&] (const String& id) { return proc->apvts.getParameter (id); };
+    auto setP = [&] (const String& id, float v) { auto* p = param (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+    auto get = [&] (const String& id) { auto* p = param (id); return p->convertFrom0to1 (p->getValue()); };
+
+    int fails = 0;
+    auto check = [&] (const String& what, float got, float want, float tol)
+    {
+        const bool ok = std::abs (got - want) <= tol;
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what + ": got " + String (got, 3) + ", want " + String (want, 3));
+    };
+    auto check1 = [&] (const String& what, bool ok) { check (what, ok ? 1.0f : 0.0f, 1.0f, 0.0f); };
+    auto sameColour = [] (Colour a, Colour b)
+    {
+        return std::abs ((int) a.getRed() - (int) b.getRed()) <= 2 && std::abs ((int) a.getGreen() - (int) b.getGreen()) <= 2
+            && std::abs ((int) a.getBlue() - (int) b.getBlue()) <= 2;
+    };
+
+    auto src = Desktop::getInstance().getMainMouseSource();
+    int64 clock = Time::currentTimeMillis();
+    auto mk = [&] (Component& c, Point<float> pos, Point<float> down, int clicks, bool dragged, ModifierKeys mods)
+    {
+        const Time t (++clock);      // every event its own time
+        return MouseEvent (src, pos, mods, MouseInputSource::defaultPressure, MouseInputSource::defaultOrientation,
+                           MouseInputSource::defaultRotation, MouseInputSource::defaultTiltX, MouseInputSource::defaultTiltY,
+                           &c, &c, t, down, t, clicks, dragged);
+    };
+    const ModifierKeys left (ModifierKeys::leftButtonModifier);
+    // The events go straight to the control and then to the editor's mouse listener, in the order JUCE
+    // delivers a real event (the control first). Nothing here runs the message loop.
+    auto dragRaw = [&] (Component& c, Point<float> a, Point<float> b, ModifierKeys mods)
+    {
+        c.mouseDown (mk (c, a, a, 1, false, mods));
+        view->mouseDown (mk (c, a, a, 1, false, mods));
+        for (int s = 1; s <= 8; ++s)
+            c.mouseDrag (mk (c, a + (b - a) * ((float) s / 8.0f), a, 1, true, mods));
+        c.mouseUp (mk (c, b, a, 1, true, mods));
+        view->mouseUp (mk (c, b, a, 1, true, mods));
+    };
+    auto clickRaw = [&] (Component& c, Point<float> a, ModifierKeys mods, int clicks = 1)
+    {
+        c.mouseDown (mk (c, a, a, clicks, false, mods));
+        view->mouseDown (mk (c, a, a, clicks, false, mods));
+        c.mouseUp (mk (c, a, a, clicks, false, mods));
+        view->mouseUp (mk (c, a, a, clicks, false, mods));
+    };
+    auto doubleClickRaw = [&] (Component& c, Point<float> a)
+    {
+        clickRaw (c, a, left, 1);
+        clickRaw (c, a, left, 2);
+        c.mouseDoubleClick (mk (c, a, a, 2, false, left));
+        view->mouseDoubleClick (mk (c, a, a, 2, false, left));
+    };
+    auto wheelRaw = [&] (Component& c, float delta)
+    {
+        MouseWheelDetails w;
+        w.deltaX = 0.0f;
+        w.deltaY = delta;
+        w.isReversed = false;
+        w.isSmooth = false;
+        w.isInertial = false;
+        const auto centre = c.getLocalBounds().toFloat().getCentre();
+        c.mouseWheelMove (mk (c, centre, centre, 0, false, ModifierKeys()), w);
+    };
+    auto typeInto = [&] (ValueBox& v, const String& text)
+    {
+        v.showEditor();
+        if (auto* te = v.getCurrentTextEditor())
+            te->setText (text, false);
+        v.hideEditor (false);       // what Enter does
+    };
+    auto centreOf = [] (Component& c) { return c.getLocalBounds().toFloat().getCentre(); };
+    auto press = [&] (Button& b) { if (b.isEnabled() && b.onClick) b.onClick(); };
+    auto deg = [] (float radians) { return radians * 180.0f / MathConstants<float>::pi; };
+
+    say ("interaction tests (editor " + String (ed->getWidth()) + "x" + String (ed->getHeight()) + ", settle " + String (settleMs) + " ms):");
+
+    // ================================================================ U14 nothing is redrawn at rest
+    {
+        settle();
+        for (int k = 0; k < 5; ++k)
+            view->runTimerNow();
+        const int before = getRedrawCount();
+        for (int k = 0; k < 100; ++k)
+        {
+            MessageManager::getInstance()->runDispatchLoopUntil (1);
+            view->runTimerNow();
+        }
+        check ("U14 no audio, no cut: redraws of moving parts in 100 timer ticks", (float) (getRedrawCount() - before), 0.0f, 0.0f);
+        check1 ("first open: Sakura theme", currentTheme() == ThemeId::Sakura);
+        check1 ("first open: Undo and Redo greyed out", ! view->undoButton.isEnabled() && ! view->redoButton.isEnabled());
+        check1 ("first open: default hint in the hint bar", view->hintLabel.getText() == MainView::defaultHint());
+        check1 ("version in the hint bar", view->versionLabel.getText() == "Kanna 1.0.0");
+        for (int b = 0; b < kNumBands; ++b)
+            check ("first open: lamp " + String (b) + " off", view->module (b).lamp.getBrightness(), 0.0f, 0.0f);
+    }
+    for (int b = 0; b < kNumBands; ++b)
+        view->module (b).selector.setAnimationForTesting (false);
+
+    // ================================================================ U3 / U4 the CUT knob and its scale
+    {
+        auto& m = view->low;
+        const float start = 225.0f;      // 7 o'clock, in degrees clockwise from 12
+        setP (pid::lowCut, 0.0f);   settle();
+        check ("U3 CUT 0 dB: pointer at 7 o'clock (deg)", deg (m.cut.getPointerAngle()), start, 0.5f);
+        setP (pid::lowCut, 12.0f);  settle();
+        check ("U3 CUT 12 dB: pointer at 5 o'clock (deg)", deg (m.cut.getPointerAngle()), start + 270.0f, 0.5f);
+        setP (pid::lowCut, 4.0f);   settle();
+        check ("U3 CUT 4 dB: pointer at 12 o'clock (deg)", deg (m.cut.getPointerAngle()), 360.0f, 0.5f);
+        doubleClickRaw (m.cut, centreOf (m.cut));
+        check ("U3 double-click = 0 dB", get (pid::lowCut), 0.0f, 0.0f);
+        typeInto (m.value, "6");
+        check ("U3 typed 6 = 6 dB of cut", get (pid::lowCut), 6.0f, 0.001f);
+        check1 ("U3 ... shown as -6.0 dB", m.value.getText() == "-6.0 dB");
+        typeInto (m.value, "-3.5");
+        check ("U3 typed -3.5 = 3.5 dB of cut", get (pid::lowCut), 3.5f, 0.001f);
+        typeInto (m.value, "0");
+        check1 ("U3 0 dB is shown as 0.0 dB", m.value.getText() == "0.0 dB");
+        typeInto (view->harmValue, "150");
+        check ("typed Harmonics 150", get (pid::harm), 150.0f, 0.01f);
+        check1 ("  shown as 150 %", view->harmValue.getText() == "150 %");
+        typeInto (view->outputValue, "1.5");
+        check ("typed Output 1.5", get (pid::output), 1.5f, 0.001f);
+        check1 ("  shown as +1.5 dB", view->outputValue.getText() == "+1.5 dB");
+        doubleClickRaw (view->harmKnob, centreOf (view->harmKnob));
+        doubleClickRaw (view->outputKnob, centreOf (view->outputKnob));
+        check ("double-click HARMONICS = 100 %", get (pid::harm), 100.0f, 0.0f);
+        check ("double-click OUTPUT = 0 dB", get (pid::output), 0.0f, 0.0f);
+        check ("OUTPUT 0 dB: pointer at 12 o'clock (deg)", deg (view->outputKnob.getPointerAngle()), 360.0f, 0.5f);
+
+        const float want[] = { 0.0f, 56.3f, 87.2f, 112.6f, 135.0f, 174.4f, 209.0f, 240.7f, 270.0f };
+        float worst = 0.0f;
+        for (int k = 0; k < 9; ++k)
+            worst = jmax (worst, std::abs (deg (cutAngle ((float) kCutNumbers[k])) - start - want[k]));
+        check ("U4 the nine engraved numbers sit at the taper's angles (worst error, deg)", worst, 0.0f, 0.5f);
+        settle();
+    }
+
+    // ================================================================ U5 / U6 selectors and curve glyphs
+    {
+        auto& s = view->low.selector;
+        for (int i : { 2, 0, 1 })
+        {
+            clickRaw (s, s.numberCentre (i), left);
+            check ("U5 LOW: click the number " + selectorText (Low, i), get (pid::lowFreq), (float) i, 0.0f);
+            check ("  pointer at its stop (deg)", s.getShownAngleDeg(), selectorAngleDeg (3, i), 0.01f);
+        }
+        clickRaw (s, s.knobCentre(), left);
+        check ("U5 click the knob: next position", get (pid::lowFreq), 2.0f, 0.0f);
+        clickRaw (s, s.knobCentre(), left);
+        check ("U5 ... and round to the first", get (pid::lowFreq), 0.0f, 0.0f);
+        clickRaw (s, s.knobCentre(), ModifierKeys (ModifierKeys::leftButtonModifier | ModifierKeys::shiftModifier));
+        check ("U5 Shift-click: the other way (to the last)", get (pid::lowFreq), 2.0f, 0.0f);
+        clickRaw (s, s.knobCentre(), ModifierKeys (ModifierKeys::leftButtonModifier | ModifierKeys::shiftModifier));
+        check ("U5 Shift-click again", get (pid::lowFreq), 1.0f, 0.0f);
+        dragRaw (s, s.knobCentre(), s.knobCentre() + Point<float> (0.0f, -StepSelector::kDragPixelsPerStep), left);
+        check ("U5 drag up 24 px: one position up", get (pid::lowFreq), 2.0f, 0.0f);
+        dragRaw (s, s.knobCentre(), s.knobCentre() + Point<float> (0.0f, 2.0f * StepSelector::kDragPixelsPerStep), left);
+        check ("U5 drag down 48 px: two positions down", get (pid::lowFreq), 0.0f, 0.0f);
+        wheelRaw (s, 0.5f);
+        check ("U5 wheel up: one position up", get (pid::lowFreq), 1.0f, 0.0f);
+        wheelRaw (s, -0.5f);
+        check ("U5 wheel down: one position down", get (pid::lowFreq), 0.0f, 0.0f);
+        clickRaw (s, s.numberCentre (2), left);
+        doubleClickRaw (s, s.knobCentre());
+        check ("U5 double-click: the default position (60 Hz)", get (pid::lowFreq), (float) kDefaultFreq[Low], 0.0f);
+
+        auto& h = view->high.selector;
+        check ("U5 HIGH has two positions", (float) h.getNumPositions(), 2.0f, 0.0f);
+        clickRaw (h, h.numberCentre (0), left);
+        check ("U5 HIGH: click 5k", get (pid::highFreq), 0.0f, 0.0f);
+        check ("  pointer at -35 deg", h.getShownAngleDeg(), -35.0f, 0.01f);
+        clickRaw (h, h.knobCentre(), left);
+        check ("U5 HIGH: click the knob -> 10k", get (pid::highFreq), 1.0f, 0.0f);
+        check ("  pointer at +35 deg", h.getShownAngleDeg(), 35.0f, 0.01f);
+        clickRaw (h, h.knobCentre(), left);
+        check ("U5 HIGH: and round to 5k", get (pid::highFreq), 0.0f, 0.0f);
+        doubleClickRaw (h, h.knobCentre());
+        check ("U5 HIGH: double-click = 10k", get (pid::highFreq), 1.0f, 0.0f);
+
+        check ("U6 LOW 60: shelf glyph", (float) view->low.glyph.getKind(), kLow60IsShelf ? 0.0f : 1.0f, 0.0f);
+        setP (pid::lowFreq, 1.0f);
+        check ("U6 LOW 250: bell glyph", (float) view->low.glyph.getKind(), 1.0f, 0.0f);
+        setP (pid::lowFreq, 2.0f);
+        check ("U6 LOW 400: bell glyph", (float) view->low.glyph.getKind(), 1.0f, 0.0f);
+        check ("U6 MID: bell glyph", (float) view->mid.glyph.getKind(), 1.0f, 0.0f);
+        check ("U6 HIGH: high-shelf glyph", (float) view->high.glyph.getKind(), 2.0f, 0.0f);
+        setP (pid::lowFreq, 0.0f);
+        settle();
+    }
+
+    // ================================================================ U7 lamps, U8 meter
+    {
+        check ("U7 lamp: no cut, no harmonics = off", JewelLamp::targetFor (0.0f, -120.0f, false), 0.0f, 0.0f);
+        check ("U7 lamp: 6 dB cut, no signal = dim (0.12)", JewelLamp::targetFor (6.0f, -120.0f, false), 0.12f, 1.0e-6f);
+        check ("U7 lamp: 6 dB cut, harmonics at -30 dBFS = full", JewelLamp::targetFor (6.0f, -30.0f, false), 1.0f, 1.0e-6f);
+        check ("U7 lamp: bypassed = off", JewelLamp::targetFor (6.0f, -30.0f, true), 0.0f, 0.0f);
+        auto& lamp = view->mid.lamp;
+        float lum[3];
+        const float levels[3] = { 0.0f, 0.12f, 1.0f };
+        for (int k = 0; k < 3; ++k)
+        {
+            lamp.setBrightnessForTesting (levels[k]);
+            const auto img = snapshot (lamp);
+            const auto c = img.getPixelAt (img.getWidth() / 2, img.getHeight() / 2 + 2);
+            lum[k] = c.getPerceivedBrightness();
+        }
+        lamp.setBrightnessForTesting (0.0f);
+        say ("    lens brightness off / dim / full: " + String (lum[0], 3) + " / " + String (lum[1], 3) + " / " + String (lum[2], 3));
+        check1 ("U7 the lens is drawn brighter in that order", lum[0] < lum[1] && lum[1] < lum[2]);
+
+        check ("U8 needle at -60 dB (deg)", NeedleMeter::angleFor (NeedleMeter::proportionFor (-80.0f, -20.0f, false)), -48.0f, 0.01f);
+        check ("U8 needle at -40 dB (deg)", NeedleMeter::angleFor (NeedleMeter::proportionFor (-60.0f, -20.0f, false)), 0.0f, 0.01f);
+        check ("U8 needle at -20 dB (deg)", NeedleMeter::angleFor (NeedleMeter::proportionFor (-40.0f, -20.0f, false)), 48.0f, 0.01f);
+        check ("U8 output under -70 dBFS: needle at rest (deg)", NeedleMeter::angleFor (NeedleMeter::proportionFor (-75.0f, -71.0f, false)), -48.0f, 0.01f);
+        check ("U8 bypassed: needle at rest (deg)", NeedleMeter::angleFor (NeedleMeter::proportionFor (-40.0f, -20.0f, true)), -48.0f, 0.01f);
+        // the 1 % mark of the lower scale is where -40 dB is on the upper one: the middle
+        const float onePercentDb = 20.0f * std::log10 (1.0f / 100.0f);
+        check ("U8 1 % on the lower scale = -40 dB on the upper (deg)",
+               NeedleMeter::angleFor ((onePercentDb - geo::kMeterMinDb) / (geo::kMeterMaxDb - geo::kMeterMinDb)), 0.0f, 0.01f);
+    }
+
+    // ================================================================ U11 undo at once, U12 undo steps (no timer, no message loop)
+    {
+        for (const auto& id : { pid::lowCut, pid::midCut, pid::highCut })
+            setP (id, 0.0f);
+        settle();
+        proc->beginUserAction();
+        proc->undoManager.clearUndoHistory();
+        view->refreshUndoButtons();
+        auto& knob = view->low.cut;
+        const auto c = centreOf (knob);
+
+        dragRaw (knob, c, c + Point<float> (0.0f, -60.0f), left);
+        const float first = get (pid::lowCut);
+        check1 ("U11 a drag up on LOW CUT cuts (" + String (first, 2) + " dB)", first > 0.5f);
+        check1 ("U11 Undo is lit the moment the drag ends (no timer has run)", view->undoButton.isEnabled());
+        dragRaw (knob, c, c + Point<float> (0.0f, -50.0f), left);
+        const float second = get (pid::lowCut);
+        check1 ("U11 a second drag goes on from there (" + String (second, 2) + " dB)", second > first + 0.5f);
+        press (view->undoButton);
+        check ("U11 Undo once: the value after the first drag", get (pid::lowCut), first, 0.001f);
+        check1 ("U11 ... and Redo is lit", view->redoButton.isEnabled());
+        press (view->undoButton);
+        check ("U11 Undo twice: the value before both", get (pid::lowCut), 0.0f, 0.0f);
+        check1 ("U11 ... and nothing left to undo", ! view->undoButton.isEnabled());
+        press (view->redoButton);
+        press (view->redoButton);
+        check ("U12 Redo twice: both drags again", get (pid::lowCut), second, 0.001f);
+        check ("U11 the knob shows it", (float) knob.getValue(), second, 0.01f);
+
+        // typed value
+        typeInto (view->mid.value, "5");
+        check ("U12 typed value", get (pid::midCut), 5.0f, 0.001f);
+        check1 ("U12 ... Undo lit at once", view->undoButton.isEnabled());
+        press (view->undoButton);
+        check ("U12 ... one Undo takes it back", get (pid::midCut), 0.0f, 0.0f);
+        check ("U12 ... and leaves the drag before it alone", get (pid::lowCut), second, 0.001f);
+        press (view->redoButton);
+        check ("U12 ... Redo", get (pid::midCut), 5.0f, 0.001f);
+
+        // double-click reset
+        doubleClickRaw (view->mid.cut, centreOf (view->mid.cut));
+        check ("U12 double-click reset", get (pid::midCut), 0.0f, 0.0f);
+        check1 ("U12 ... Undo lit at once", view->undoButton.isEnabled());
+        press (view->undoButton);
+        check ("U12 ... one Undo takes it back", get (pid::midCut), 5.0f, 0.001f);
+
+        // selector click
+        auto& sel = view->mid.selector;
+        clickRaw (sel, sel.numberCentre (2), left);
+        check ("U12 selector click", get (pid::midFreq), 2.0f, 0.0f);
+        press (view->undoButton);
+        check ("U12 ... one Undo takes it back", get (pid::midFreq), 0.0f, 0.0f);
+        check ("U12 ... and nothing else", get (pid::midCut), 5.0f, 0.001f);
+        // a drag across two positions is one step
+        dragRaw (sel, sel.knobCentre(), sel.knobCentre() + Point<float> (0.0f, -2.0f * StepSelector::kDragPixelsPerStep - 2.0f), left);
+        check ("U12 selector dragged across two positions", get (pid::midFreq), 2.0f, 0.0f);
+        press (view->undoButton);
+        check ("U12 ... one Undo takes both back", get (pid::midFreq), 0.0f, 0.0f);
+
+        // lever
+        clickRaw (view->lever, view->lever.leverCentre(), left);
+        check ("U12 lever down = bypass", get (pid::bypass), 1.0f, 0.0f);
+        check1 ("  the lever shows it", ! view->lever.isIn());
+        press (view->undoButton);
+        check ("U12 ... one Undo takes it back", get (pid::bypass), 0.0f, 0.0f);
+
+        // wheel: a run on one control is one step, separate from the step before, a new one on another control
+        const float beforeWheel = get (pid::highCut);
+        clickRaw (sel, sel.numberCentre (1), left);                 // the step before the wheel run
+        for (int k = 0; k < 3; ++k)
+            wheelRaw (view->high.cut, 0.3f);
+        const float wheeled = get (pid::highCut);
+        check1 ("U12 three wheel steps on HIGH CUT cut (" + String (wheeled, 2) + " dB)", wheeled > beforeWheel + 0.1f);
+        check1 ("U12 ... Undo lit at once", view->undoButton.isEnabled());
+        for (int k = 0; k < 2; ++k)
+            wheelRaw (view->harmKnob, -0.3f);
+        const float harmWheeled = get (pid::harm);
+        check1 ("U12 two wheel steps on HARMONICS (" + String (harmWheeled, 1) + " %)", harmWheeled < 99.0f);
+        press (view->undoButton);
+        check ("U12 Undo: the HARMONICS run only", get (pid::harm), 100.0f, 0.0f);
+        check ("U12 ... HIGH CUT still wheeled", get (pid::highCut), wheeled, 0.001f);
+        press (view->undoButton);
+        check ("U12 Undo: the whole HIGH CUT run", get (pid::highCut), beforeWheel, 0.001f);
+        check ("U12 ... the click before it still in place", get (pid::midFreq), 1.0f, 0.0f);
+        press (view->undoButton);
+        check ("U12 Undo: the click before the wheel run", get (pid::midFreq), 0.0f, 0.0f);
+        press (view->redoButton);
+        press (view->redoButton);
+        press (view->redoButton);
+        check ("U12 Redo x3: HIGH CUT back", get (pid::highCut), wheeled, 0.001f);
+        check ("U12 Redo x3: HARMONICS back", get (pid::harm), harmWheeled, 0.01f);
+        check1 ("U10 every gesture that began has ended (" + String (gestures.begins) + " / " + String (gestures.ends) + ")",
+                gestures.begins > 20 && gestures.begins == gestures.ends);
+        settle();
+    }
+
+    // ================================================================ U10 the panel follows the host
+    {
+        setP (pid::lowCut, 7.5f);
+        setP (pid::midFreq, 2.0f);
+        setP (pid::highFreq, 0.0f);
+        setP (pid::harm, 60.0f);
+        setP (pid::output, -3.0f);
+        setP (pid::bypass, 1.0f);
+        settle();
+        check ("U10 host sets LOW CUT: knob", (float) view->low.cut.getValue(), 7.5f, 0.01f);
+        check1 ("U10 ... value box", view->low.value.getText() == "-7.5 dB");
+        check ("U10 host sets MID 1.2k: selector", (float) view->mid.selector.getIndex(), 2.0f, 0.0f);
+        check ("U10 host sets HIGH 5k: selector", (float) view->high.selector.getIndex(), 0.0f, 0.0f);
+        check ("U10 host sets Harmonics: knob", (float) view->harmKnob.getValue(), 60.0f, 0.05f);
+        check1 ("U10 ... value box", view->harmValue.getText() == "60 %");
+        check ("U10 host sets Output: knob", (float) view->outputKnob.getValue(), -3.0f, 0.01f);
+        check1 ("U10 ... value box", view->outputValue.getText() == "-3.0 dB");
+        check1 ("U10 host sets Bypass: lever down", ! view->lever.isIn());
+        setP (pid::bypass, 0.0f);
+        settle();
+        check1 ("U10 ... and up again", view->lever.isIn());
+    }
+
+    // ================================================================ U13 hints
+    {
+        check1 ("U13 hint: LOW CUT", view->hintFor (&view->low.cut).startsWith ("LOW CUT"));
+        check1 ("U13 hint: MID CUT value box", view->hintFor (&view->mid.value).startsWith ("MID CUT"));
+        check1 ("U13 hint: HIGH CUT tells where its harmonics come from", view->hintFor (&view->high.cut).contains (ko (u8"바로 아래 소리")));
+        check1 ("U13 hint: LOW selector", view->hintFor (&view->low.selector).contains ("60 Hz"));
+        check1 ("U13 hint: MID selector", view->hintFor (&view->mid.selector).contains ("1.2 kHz"));
+        check1 ("U13 hint: HIGH selector", view->hintFor (&view->high.selector).contains ("10 kHz"));
+        check1 ("U13 hint: lamp", view->hintFor (&view->low.lamp).contains (ko (u8"꺼집니다")));
+        check1 ("U13 hint: HARMONICS knob", view->hintFor (&view->harmKnob).contains ("100 %"));
+        check1 ("U13 hint: OUTPUT knob", view->hintFor (&view->outputKnob).startsWith ("OUTPUT"));
+        check1 ("U13 hint: IN lever", view->hintFor (&view->lever).startsWith ("IN"));
+        check1 ("U13 hint: Undo / Redo / gear", view->hintFor (&view->undoButton).isNotEmpty() && view->hintFor (&view->redoButton).isNotEmpty()
+                                                 && view->hintFor (&view->gearButton).contains ("Sakura"));
+        check1 ("U13 hint: the panel itself = the default text", view->hintFor (view) == MainView::defaultHint());
+        const auto win = view->low.cut.getProperties()["hint"].toString();
+        check1 ("U13 Windows names the Ctrl key", keyNames (win, false).contains ("Ctrl"));
+        check1 ("U13 a Mac shows Cmd instead", keyNames (win, true).contains ("Cmd") && ! keyNames (win, true).contains ("Ctrl"));
+       #if JUCE_MAC
+        check1 ("U13 this build (macOS) shows Cmd", view->hintFor (&view->low.cut).contains ("Cmd"));
+       #else
+        check1 ("U13 this build (Windows) shows Ctrl", view->hintFor (&view->low.cut).contains ("Ctrl"));
+       #endif
+    }
+
+    // ================================================================ pictures with audio running; live lamps and needle
+    setP (pid::lowFreq, 1.0f);
+    setP (pid::lowCut, 5.0f);
+    setP (pid::midFreq, 1.0f);
+    setP (pid::midCut, 3.0f);
+    setP (pid::highFreq, 1.0f);
+    setP (pid::highCut, 0.0f);
+    setP (pid::harm, 100.0f);
+    setP (pid::output, 0.0f);
+    runAudio (3.0);
+    view->runTimerNow();
+    {
+        const float lowLamp = view->low.lamp.getBrightness(), highLamp = view->high.lamp.getBrightness();
+        say ("    live: LOW lamp " + String (lowLamp, 2) + ", MID lamp " + String (view->mid.lamp.getBrightness(), 2) + ", HIGH lamp "
+             + String (highLamp, 2) + ", needle " + String (view->meter.getAngleDeg(), 1) + " deg, harmonics "
+             + String (proc->harmTotalDb.load() - proc->outDb.load(), 1) + " dB under the output");
+        check1 ("U7 live: a band that cuts lights its lamp", lowLamp > 0.12f);
+        check ("U7 live: a band at 0 dB stays off", highLamp, 0.0f, 0.0f);
+        check1 ("U8 live: the needle is off its rest", view->meter.getAngleDeg() > -47.0f);
+        const auto hint = view->hintFor (&view->meter);
+        say ("    meter hint: " + hint);
+        check1 ("U13 the meter's hint carries the reading in dB and %", hint.contains (" dB (") && hint.endsWith (" %)"));
+    }
+    savePng (*ed, File (prefix + "_sakura.png"));
+
+    // ================================================================ U2 nothing squeezed, nothing cut off, nothing small
+    {
+        float worstFit = 1.0e9f, minHeight = 1.0e9f;
+        String worstText;
+        for (const auto& r : engraveLog())
+        {
+            if (r.boxWidth - r.neededWidth < worstFit)
+            {
+                worstFit = r.boxWidth - r.neededWidth;
+                worstText = r.text;
+            }
+            minHeight = jmin (minHeight, r.fontHeight);
+        }
+        say ("    " + String ((int) engraveLog().size()) + " pieces of lettering; tightest \"" + worstText + "\" with " + String (worstFit, 1) + " px to spare");
+        check1 ("U2 every piece of lettering has the room it needs", engraveLog().size() > 60 && worstFit >= 0.0f);
+
+        Array<Label*> labels;
+        collectLabels (*view, labels);
+        bool unsqueezed = true;
+        for (auto* l : labels)
+        {
+            unsqueezed = unsqueezed && l->getMinimumHorizontalScale() == 1.0f;
+            minHeight = jmin (minHeight, l->getFont().getHeight());
+        }
+        check1 ("U2 no label may be squeezed sideways (" + String (labels.size()) + " labels)", labels.size() == 7 && unsqueezed);
+
+        auto fits = [] (Label& l, const String& text)
+        {
+            const float room = (float) l.getWidth() - (float) (l.getBorderSize().getLeftAndRight());
+            return GlyphArrangement::getStringWidth (l.getFont(), text) <= room;
+        };
+        check1 ("U2 value boxes hold their longest text", fits (view->low.value, "-12.0 dB") && fits (view->harmValue, "200.0 %")
+                                                           && fits (view->outputValue, "+12.0 dB"));
+        StringArray hints { MainView::defaultHint(), ko (u8"HARMONICS — 원음 대비 더해진 배음: -59.9 dB (0.10 %)") };
+        std::function<void (Component&)> gather = [&] (Component& c)
+        {
+            if (c.getProperties().contains ("hint"))
+                for (bool mac : { false, true })
+                    hints.addIfNotAlreadyThere (keyNames (c.getProperties()["hint"].toString(), mac));
+            for (auto* ch : c.getChildren())
+                gather (*ch);
+        };
+        gather (*view);
+        float longest = 0.0f;
+        String longestText;
+        for (const auto& h : hints)
+        {
+            const float w = GlyphArrangement::getStringWidth (view->hintLabel.getFont(), h);
+            if (w > longest)
+            {
+                longest = w;
+                longestText = h;
+            }
+        }
+        say ("    " + String (hints.size()) + " hint texts; the longest needs " + String (longest, 0) + " of " + String (view->hintLabel.getWidth()) + " px");
+        check1 ("U2 every hint fits the hint bar (Windows and Mac wording)", hints.size() >= 14 && longest <= (float) view->hintLabel.getWidth());
+        check1 ("U2 the version fits its corner", fits (view->versionLabel, view->versionLabel.getText()));
+        auto& lf = ed->getLookAndFeel();
+        const auto buttonFont = lf.getTextButtonFont (view->undoButton, view->undoButton.getHeight());
+        check1 ("U2 Undo / Redo fit their buttons", GlyphArrangement::getStringWidth (buttonFont, "Undo") <= (float) view->undoButton.getWidth() - 6.0f
+                                                     && GlyphArrangement::getStringWidth (buttonFont, "Redo") <= (float) view->redoButton.getWidth() - 6.0f);
+        minHeight = jmin (minHeight, buttonFont.getHeight(), lf.getPopupMenuFont().getHeight());
+        check ("U2 smallest text anywhere (pt)", minHeight, 15.0f, 0.001f);
+    }
+
+    // ================================================================ U1 / U9 themes and scales
+    {
+        const auto m = view->createSettingsMenu();
+        String s;
+        for (PopupMenu::MenuItemIterator it (m); it.next();)
+            s << (it.getItem().isSectionHeader ? "#" : "") << it.getItem().text << (it.getItem().isTicked ? "*" : "") << "|";
+        say ("    menu: " + s);
+        check1 ("U9 settings menu: Theme (Sakura ticked) and UI Scale (100 % ticked)",
+                s == "#Theme|Sakura*|Dark||#UI Scale|75 %|100 %*|125 %|150 %|200 %|");
+
+        const auto platePixel = [&] { return snapshot (*ed).getPixelAt (540, 250); };
+        const auto sakuraPixel = platePixel();
+        check ("U1 Sakura at 100 %: width", (float) ed->getWidth(), 1080.0f, 0.0f);
+        check ("U1 Sakura at 100 %: height", (float) ed->getHeight(), 500.0f, 0.0f);
+
+        const int sizes[5][2] = { { 810, 375 }, { 1080, 500 }, { 1350, 625 }, { 1620, 750 }, { 2160, 1000 } };
+        for (int i : { 0, 2, 3, 4, 1 })
+        {
+            view->settingsMenuChosen (10 + i);
+            settle();
+            const auto img = snapshot (*ed);
+            check1 ("U9 scale " + String (roundToInt (kScales[i] * 100.0f)) + " %: " + String (sizes[i][0]) + " x " + String (sizes[i][1]),
+                    ed->getWidth() == sizes[i][0] && ed->getHeight() == sizes[i][1] && img.getWidth() == sizes[i][0] && img.getHeight() == sizes[i][1]);
+            check ("  the same proportions (width / height)", (float) ed->getWidth() / (float) ed->getHeight(), 2.16f, 0.001f);
+            if (i == 0) savePng (*ed, File (prefix + "_sakura_75.png"));
+            if (i == 4) savePng (*ed, File (prefix + "_sakura_200.png"));
+        }
+        {
+            juce::SharedResourcePointer<ThemeManager> tm;
+            check ("U9 the scale is saved", tm->getScale(), 1.0f, 0.0f);
+        }
+
+        view->settingsMenuChosen (2);
+        settle();
+        const auto darkPixel = platePixel();
+        check1 ("U9 Dark: the panel changes colour", currentTheme() == ThemeId::Dark && ! sameColour (darkPixel, sakuraPixel)
+                                                      && darkPixel.getPerceivedBrightness() < 0.2f && sakuraPixel.getPerceivedBrightness() > 0.7f);
+        check1 ("U9 Dark is saved", ThemeManager::loadSaved() == ThemeId::Dark);
+        runAudio (2.0);
+        view->runTimerNow();
+        savePng (*ed, File (prefix + "_dark.png"));
+        view->settingsMenuChosen (10);
+        settle();
+        savePng (*ed, File (prefix + "_dark_75.png"));
+        view->settingsMenuChosen (14);
+        settle();
+        savePng (*ed, File (prefix + "_dark_200.png"));
+
+        // a new window comes up as it was left: Dark, 200 %
+        edOwner.reset();
+        edOwner.reset (proc->createEditor());
+        ed = dynamic_cast<KannaAudioProcessorEditor*> (edOwner.get());
+        view = &ed->getView();
+        settle();
+        check1 ("U9 reopened: Dark at 200 %", currentTheme() == ThemeId::Dark && ed->getWidth() == 2160 && ed->getHeight() == 1000
+                                               && snapshot (*ed).getPixelAt (1080, 500).getPerceivedBrightness() < 0.2f);
+        view->settingsMenuChosen (11);
+        view->settingsMenuChosen (1);
+        settle();
+        check1 ("U9 back to Sakura at 100 %", currentTheme() == ThemeId::Sakura && ed->getWidth() == 1080 && sameColour (platePixel(), sakuraPixel));
+        check1 ("U9 the settings went to the test folder", testRoot.getChildFile ("Kanna.settings").existsAsFile());
+        check1 ("U9 ... and the real settings file was not touched",
+                realSettings.existsAsFile() == realExisted && (! realExisted || realSettings.getLastModificationTime() == realTime));
+        testRoot.getChildFile ("Kanna.settings").replaceWithText ("not a settings file");
+        check1 ("damaged settings file -> Sakura", ThemeManager::loadSaved() == ThemeId::Sakura);
+    }
+
+    // ================================================================ closing the window in the middle of a drag
+    {
+        const int b0 = gestures.begins, e0 = gestures.ends;
+        auto& knob = view->mid.cut;
+        const auto c = centreOf (knob);
+        knob.mouseDown (mk (knob, c, c, 1, false, left));
+        view->mouseDown (mk (knob, c, c, 1, false, left));
+        knob.mouseDrag (mk (knob, c + Point<float> (0.0f, -20.0f), c, 1, true, left));
+        check1 ("a drag is under way (gesture open)", gestures.begins == b0 + 1 && gestures.ends == e0);
+        edOwner.reset();
+        check1 ("the window closed mid-drag: the gesture is ended", gestures.begins == b0 + 1 && gestures.ends == e0 + 1);
+        edOwner.reset (proc->createEditor());
+        ed = dynamic_cast<KannaAudioProcessorEditor*> (edOwner.get());
+        view = &ed->getView();
+        settle();
+    }
+
+    // ================================================================ state
+    {
+        setP (pid::lowFreq, 2.0f);
+        setP (pid::lowCut, 3.3f);
+        setP (pid::midFreq, 1.0f);
+        setP (pid::midCut, 7.7f);
+        setP (pid::highFreq, 0.0f);
+        setP (pid::highCut, 11.0f);
+        setP (pid::harm, 137.0f);
+        setP (pid::output, -4.5f);
+        setP (pid::bypass, 1.0f);
+        MemoryBlock mb;
+        proc->getStateInformation (mb);
+        auto proc2 = std::make_unique<KannaAudioProcessor>();
+        proc2->setStateInformation (mb.getData(), (int) mb.getSize());
+        int mism = 0, count = 0;
+        for (auto* p : proc->getParameters())
+            if (auto* a = dynamic_cast<RangedAudioParameter*> (p))
+            {
+                ++count;
+                if (std::abs (a->getValue() - proc2->apvts.getParameter (a->paramID)->getValue()) > 1.0e-6f)
+                    ++mism;
+            }
+        check ("M26 nine parameters", (float) count, 9.0f, 0.0f);
+        check ("M26 state round trip mismatches", (float) mism, 0.0f, 0.0f);
+
+        // a state without some of the parameters loads them at their defaults, whatever the instance had before
+        auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        check1 ("M26 state is KannaState version 1", xml != nullptr && xml->hasTagName ("KannaState") && xml->getIntAttribute ("version") == 1);
+        int removed = 0;
+        if (xml != nullptr)
+            if (auto* st = xml->getChildByName (proc->apvts.state.getType()))
+                for (auto* id : { "harm", "highCut", "midFreq" })
+                    for (auto* e = st->getFirstChildElement(); e != nullptr; e = e->getNextElement())
+                        if (e->getStringAttribute ("id") == id)
+                        {
+                            st->removeChildElement (e, true);
+                            ++removed;
+                            break;
+                        }
+        check ("M26 a state with three parameters missing built", (float) removed, 3.0f, 0.0f);
+        MemoryBlock old;
+        if (xml != nullptr)
+            AudioProcessor::copyXmlToBinary (*xml, old);
+        proc2->setStateInformation (old.getData(), (int) old.getSize());      // proc2 still has 137 %, 11 dB, 700 Hz
+        auto get2 = [&] (const String& id) { auto* p = proc2->apvts.getParameter (id); return p->convertFrom0to1 (p->getValue()); };
+        check ("M26 missing Harmonics -> 100 %", get2 (pid::harm), 100.0f, 1.0e-4f);
+        check ("M26 missing High Cut -> 0 dB", get2 (pid::highCut), 0.0f, 0.0f);
+        check ("M26 missing Mid Freq -> 500 Hz", get2 (pid::midFreq), 0.0f, 0.0f);
+        check ("M26 the rest loads", get2 (pid::lowCut), 3.3f, 1.0e-3f);
+        proc2->setStateInformation ("garbage", 7);
+        check ("M26 a damaged state changes nothing", get2 (pid::lowCut), 3.3f, 1.0e-3f);
+    }
+
+    // ================================================================ audio thread odds and ends through the real processor
+    {
+        // processBlock before prepareToPlay: the input goes through untouched
+        auto fresh = std::make_unique<KannaAudioProcessor>();
+        fresh->setPlayConfigDetails (2, 2, sr, block);
+        AudioBuffer<float> buf (2, block);
+        MidiBuffer midi;
+        for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, signal, c, 0, block);
+        fresh->processBlock (buf, midi);
+        bool same = true;
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < block; ++i)
+                same = same && buf.getSample (c, i) == signal.getSample (c, i);
+        check1 ("processBlock before prepareToPlay passes the input through", same);
+
+        // reset(): what was in the filters is gone
+        auto* cut = fresh->apvts.getParameter (pid::lowCut);
+        cut->setValueNotifyingHost (1.0f);
+        fresh->prepareToPlay (sr, block);
+        for (int k = 0; k < 20; ++k)
+        {
+            for (int c = 0; c < 2; ++c) buf.copyFrom (c, 0, signal, c, k * block, block);
+            fresh->processBlock (buf, midi);
+        }
+        fresh->reset();
+        buf.clear();
+        fresh->processBlock (buf, midi);
+        check ("after reset() silence in is silence out (peak)", buf.getMagnitude (0, block), 0.0f, 0.0f);
+        check ("latency reported", (float) fresh->getLatencySamples(), 0.0f, 0.0f);
+        check ("tail reported (s)", (float) fresh->getTailLengthSeconds(), 0.05f, 1.0e-6f);
+        check1 ("double precision offered", fresh->supportsDoublePrecisionProcessing());
+        check1 ("the host's bypass is the Bypass parameter", fresh->getBypassParameter() == fresh->apvts.getParameter (pid::bypass));
+    }
+
+    say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");
+
+    for (auto* p : proc->getParameters())
+        p->removeListener (&gestures);
+    edOwner.reset();
+    proc.reset();
+    testRoot.deleteRecursively();
+    say ("test data folder removed: " + String (testRoot.exists() ? "NO" : "yes"));
+    return fails == 0 ? 0 : 4;
+}
