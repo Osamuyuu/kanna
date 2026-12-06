@@ -30,6 +30,16 @@ namespace
     // the material's high-pass and low-pass each take 0.8 off the power at the band's centre
     constexpr double kMaterialGain = 1.25;
 
+    // TUBE (the levels are in KannaDsp.h)
+    constexpr double kTubeInHpHz = 2.0;       // DC block before the stage (a coupling capacitor): no DC times signal
+    constexpr double kTubeOutHpHz = 10.0;     // DC block after it: the 2nd-order term's DC and what lies below hearing
+                                              // (both first order)
+    constexpr double kTubeMsS = 0.100;        // the flux's mean square, which takes the cube's fundamental back out
+    constexpr double kTubeOsWidth = 0.06, kTubeOsStopDb = -55.0;      // the tube's oversampling filters (below)
+    constexpr double kTubeInLimit = 4.0;      // the stage's input is held within +12 dBFS, and
+    constexpr double kTubeFluxLimit = 1.0;    // the flux within 5 times that of a 0 dBFS sine at 20 Hz: both only
+                                              // bound what an absurd input (+12 dBFS and more) can make
+
     double clampFreq (double f, double rate) noexcept { return juce::jlimit (1.0, 0.45 * rate, f); }
 }
 
@@ -64,6 +74,25 @@ void Engine::prepare (double sampleRate, int numChannels, int maxBlockSize)
     sHarm.reset (fs, kSmoothS);
     sOut.reset (fs, kSmoothS);
     sBypass.reset (fs, kSmoothS);
+
+    // TUBE: the amplifier's 2nd harmonic at twice the rate below 88.2 kHz, with half-band filters of the kind the
+    // harmonics of the cuts use (JUCE's polyphase IIR design), specified for what they carry: that 2nd harmonic is at
+    // least 62.7 dB under the signal, and what folds back from it is the stopband's 55 dB further down
+    tubeOversample = osFactor == 2;
+    {
+        const auto hb = juce::dsp::FilterDesign<double>::designIIRLowpassHalfBandPolyphaseAllpassMethod (kTubeOsWidth, kTubeOsStopDb);
+        jassert (hb.alpha.size() == kTubeHalfBand);
+        for (int k = 0; k < kTubeHalfBand; ++k)       // direct path: alpha 0, 2; delayed path: alpha 1, 3
+            tubeUp[k] = tubeDown[k] = hb.alpha[k < kTubeHalfBand / 2 ? 2 * k : 2 * (k - kTubeHalfBand / 2) + 1];
+    }
+    tubeOut.setSize (nCh, maxBlock);
+    tubeInR = std::exp (-2.0 * kPi * kTubeInHpHz / fs);           // y = x - x[-1] + R y[-1]
+    tubeOutA = 1.0 - std::exp (-2.0 * kPi * kTubeOutHpHz / fs);   // y = x - mean, mean += A (x - mean)
+    tubeK2 = 2.0 * std::pow (10.0, kTubeH2At0dBFS / 20.0);      // k u^2 gives a sine of peak A a 2nd harmonic of k A / 2
+    tubeFluxA = std::exp (-2.0 * kPi * kTubeFluxHz / fs);
+    tubeH3Gain = -kTubeC3 / (1.0 - tubeFluxA);
+    tubeMsA = 1.0 - std::exp (-1.0 / (kTubeMsS * fs));
+    sTube.reset (fs, kSmoothS);
 
     for (int b = 0; b < kNumBands; ++b)
     {
@@ -106,6 +135,16 @@ void Engine::reset (const EngineParams& p)
     for (auto& v : msHarm)
         v = 0.0;
     msHarmTotal = msOut = 0.0;
+
+    sTube.setCurrentAndTargetValue (p.tube ? 1.0 : 0.0);
+    tubeIdle = ! p.tube;
+    resetTube();
+}
+
+void Engine::resetTube() noexcept
+{
+    for (auto& t : tubeState)
+        t = TubeState();
 }
 
 void Engine::resetBranch() noexcept
@@ -275,6 +314,20 @@ void Engine::setParams (const EngineParams& p)
     sHarm.setTargetValue (juce::jlimit (0.0, (double) kHarmMax / 100.0, p.harm));
     sOut.setTargetValue (juce::Decibels::decibelsToGain (juce::jlimit (-(double) kOutputRange, (double) kOutputRange, p.outputDb)));
     sBypass.setTargetValue (p.bypass ? 1.0 : 0.0);
+    // TUBE fades in and out like Bypass; switched on while idle it starts from empty filters (resetTube() at idle)
+    sTube.setTargetValue (p.tube ? 1.0 : 0.0);
+    if (p.tube)
+        tubeIdle = false;
+}
+
+void Engine::snapTube (bool on) noexcept
+{
+    const double v = on ? 1.0 : 0.0;
+    if (! sTube.isSmoothing() && sTube.getTargetValue() == v)
+        return;
+    sTube.setCurrentAndTargetValue (v);
+    tubeIdle = ! on;
+    resetTube();
 }
 
 void Engine::setAmount (Amount& a, double target, double maxDb) noexcept
@@ -316,7 +369,7 @@ bool Engine::isTransparent() const noexcept
     for (const auto& bd : bands)
         if (! bd.cut.idle() || ! bd.boost.idle() || bd.fading)
             return false;
-    return branchIdle && ! sOut.isSmoothing() && sOut.getTargetValue() == 1.0 && ! sBypass.isSmoothing();
+    return branchIdle && tubeIdle && ! sOut.isSmoothing() && sOut.getTargetValue() == 1.0 && ! sBypass.isSmoothing();
 }
 
 void Engine::meter (double& slot, double sum, int n) noexcept
@@ -397,6 +450,36 @@ void Engine::process (double* const* io, int numSamples) noexcept
     meter (msOut, sum, numSamples);
 }
 
+// The harmonics of the cuts (times HARMONICS) added to io, and with the tube stage's (TUBE on) also those. The meters
+// see what is added. Without the tube this is the loop of Kanna 1.1 as it was.
+template <bool withTube>
+void Engine::addHarmonics (double* const* io, float* const* mat, int n) noexcept
+{
+    double accBand[kNumBands] {}, accTotal = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double hg = sHarm.getNextValue();
+        for (int c = 0; c < nCh; ++c)
+        {
+            double total = 0.0;
+            for (int b = 0; b < kNumBands; ++b)
+            {
+                const double h = hg * (double) mat[b * nCh + c][i];
+                accBand[b] += h * h;
+                total += h;
+            }
+            if constexpr (withTube)
+                total += tubeOut.getReadPointer (c)[i];
+            accTotal += total * total;
+            io[c][i] += total;
+        }
+    }
+    const double og = sOut.getTargetValue(), og2 = og * og;
+    for (int b = 0; b < kNumBands; ++b)
+        meter (msHarm[b], accBand[b] * og2, n);
+    meter (msHarmTotal, accTotal * og2, n);
+}
+
 void Engine::processSegment (double* const* io, int n) noexcept
 {
     // the harmonics come from the cuts only
@@ -412,12 +495,35 @@ void Engine::processSegment (double* const* io, int n) noexcept
     for (int b = 0; b < kNumBands; ++b)
         processBand (b, io, n);
 
+    // TUBE: made from the EQ's output, before the harmonics of the cuts are added to it
+    const bool tube = ! tubeIdle;
+    if (tube)
+        makeTube (io, n);
+
     if (branchIdle)
     {
         sHarm.skip (n);
         for (auto& v : msHarm)
             meter (v, 0.0, n);
-        meter (msHarmTotal, 0.0, n);
+        if (! tube)
+        {
+            meter (msHarmTotal, 0.0, n);
+            return;
+        }
+        // the tube stage's harmonics alone (no cut): they are added harmonics too, so the meter shows them
+        double acc = 0.0;
+        for (int c = 0; c < nCh; ++c)
+        {
+            const double* t = tubeOut.getReadPointer (c);
+            for (int i = 0; i < n; ++i)
+            {
+                io[c][i] += t[i];
+                acc += t[i] * t[i];
+            }
+        }
+        const double og = sOut.getTargetValue();
+        meter (msHarmTotal, acc * og * og, n);
+        tubeFadeDone();
         return;
     }
 
@@ -445,27 +551,15 @@ void Engine::processSegment (double* const* io, int n) noexcept
             shapeBand (b, mat + b * nCh, n);
     }
 
-    double accBand[kNumBands] {}, accTotal = 0.0;
-    for (int i = 0; i < n; ++i)
+    if (tube)
     {
-        const double hg = sHarm.getNextValue();
-        for (int c = 0; c < nCh; ++c)
-        {
-            double total = 0.0;
-            for (int b = 0; b < kNumBands; ++b)
-            {
-                const double h = hg * (double) mat[b * nCh + c][i];
-                accBand[b] += h * h;
-                total += h;
-            }
-            accTotal += total * total;
-            io[c][i] += total;
-        }
+        addHarmonics<true> (io, mat, n);
+        tubeFadeDone();
     }
-    const double og = sOut.getTargetValue(), og2 = og * og;
-    for (int b = 0; b < kNumBands; ++b)
-        meter (msHarm[b], accBand[b] * og2, n);
-    meter (msHarmTotal, accTotal * og2, n);
+    else
+    {
+        addHarmonics<false> (io, mat, n);
+    }
 
     if (bands[Low].cut.skipped && bands[Mid].cut.skipped && bands[High].cut.skipped)
     {
@@ -479,6 +573,131 @@ void Engine::processSegment (double* const* io, int n) noexcept
     else
     {
         idleRun = 0;
+    }
+}
+
+//==============================================================================
+/*  TUBE: what the make-up amplifier and the output transformer add to 'in' (the EQ's output), into tubeOut, times
+    the switch's fade. Each channel on its own.
+    - The stage's input: 'in' with its DC blocked (no DC times signal, which would be a change of level) and held
+      within +-kTubeInLimit.
+    - Transformer, at the host rate: the flux is that input low-passed at kTubeFluxHz (an integrator above it);
+      phi (phi^2 - 1.5 <phi^2>) is the cube of the flux with its fundamental taken out (for a steady sine, a pure
+      3rd harmonic of the flux), and the inverse of the low-pass turns it back into a signal: a 3rd harmonic that
+      goes as (level / frequency)^2 above the corner. Negative: the flux is flattened at its peaks.
+    - Amplifier, at twice the rate below 88.2 kHz: k u^2, a 2nd harmonic of k A / 2 (A = the sine's peak), no
+      fundamental.
+    - Both through a second DC block (the u^2 term's DC and what lies below hearing). */
+void Engine::makeTube (const double* const* in, int n) noexcept
+{
+    if (nCh == 2)
+        runTube<2> (in, n);
+    else
+        runTube<1> (in, n);
+
+    // the switch's fade (20 ms); at 1 nothing to multiply
+    if (sTube.isSmoothing() || sTube.getTargetValue() != 1.0)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const double g = sTube.getNextValue();
+            for (int c = 0; c < nCh; ++c)
+                tubeOut.getWritePointer (c)[i] *= g;
+        }
+    }
+}
+
+// The tube stage for a fixed number of channels: sample by sample, the channels side by side (their recursions then
+// run alongside each other), the state in locals for the block.
+template <int numChannels>
+void Engine::runTube (const double* const* in, int n) noexcept
+{
+    const double fa = tubeFluxA, fb = 1.0 - tubeFluxA, msA = tubeMsA, h3Gain = tubeH3Gain, inR = tubeInR;
+    const double k2 = tubeK2, outA = tubeOutA;
+    constexpr int D = kTubeHalfBand / 2;             // allpass sections per path
+    double cu[kTubeHalfBand], cd[kTubeHalfBand];
+    for (int k = 0; k < kTubeHalfBand; ++k)
+    {
+        cu[k] = tubeUp[k];
+        cd[k] = tubeDown[k];
+    }
+    // one first-order allpass section of a polyphase path, in place on x (as in JUCE's Oversampling)
+    auto allpass = [] (double a, double& state, double& x) noexcept
+    {
+        const double y = a * x + state;
+        state = x - a * y;
+        x = y;
+    };
+
+    double* out[numChannels];
+    TubeState st[numChannels];
+    for (int c = 0; c < numChannels; ++c)
+    {
+        out[c] = tubeOut.getWritePointer (c);
+        st[c] = tubeState[c];
+    }
+    const bool twice = tubeOversample;
+    for (int i = 0; i < n; ++i)
+    {
+        for (int c = 0; c < numChannels; ++c)
+        {
+            auto& t = st[c];
+            // the stage's input
+            const double x = in[c][i];
+            const double y = x - t.inX + inR * t.inY;
+            t.inX = x;
+            t.inY = y;
+            const double u = juce::jlimit (-kTubeInLimit, kTubeInLimit, y);
+
+            // transformer: the flux, its cube without the fundamental, back to a signal
+            const double phi = juce::jlimit (-kTubeFluxLimit, kTubeFluxLimit, fa * t.flux + fb * u);
+            const double p2 = phi * phi;
+            t.ms += msA * (p2 - t.ms);
+            const double d = phi * (p2 - 1.5 * t.ms);
+            double h = h3Gain * (d - fa * t.lastD);
+            t.flux = phi;
+            t.lastD = d;
+
+            // amplifier: k u^2 at twice the rate (up: the two paths give the even and the odd sample; down: the
+            // direct path takes the even, the delayed path the odd, averaged with the last one), or at this rate
+            if (twice)
+            {
+                double ev = u, od = u;
+                for (int k = 0; k < D; ++k)
+                    allpass (cu[k], t.up[k], ev);
+                for (int k = D; k < kTubeHalfBand; ++k)
+                    allpass (cu[k], t.up[k], od);
+                ev = k2 * ev * ev;
+                od = k2 * od * od;
+                for (int k = 0; k < D; ++k)
+                    allpass (cd[k], t.down[k], ev);
+                for (int k = D; k < kTubeHalfBand; ++k)
+                    allpass (cd[k], t.down[k], od);
+                h += (t.downDelay + ev) * 0.5;
+                t.downDelay = od;
+            }
+            else
+            {
+                h += k2 * u * u;
+            }
+
+            // the DC block after the stage
+            t.outMean += outA * (h - t.outMean);
+            out[c][i] = h - t.outMean;
+        }
+    }
+    for (int c = 0; c < numChannels; ++c)
+        tubeState[c] = st[c];
+}
+
+// TUBE switched off and its fade over: from the next segment on nothing runs or is added, and the filters start
+// empty when it is switched on again
+void Engine::tubeFadeDone() noexcept
+{
+    if (! sTube.isSmoothing() && sTube.getTargetValue() == 0.0)
+    {
+        tubeIdle = true;
+        resetTube();
     }
 }
 

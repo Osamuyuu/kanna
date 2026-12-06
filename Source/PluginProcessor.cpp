@@ -19,6 +19,7 @@ KannaAudioProcessor::KannaAudioProcessor()
     rawHarm = apvts.getRawParameterValue (pid::harm);
     rawOutput = apvts.getRawParameterValue (pid::output);
     rawBypass = apvts.getRawParameterValue (pid::bypass);
+    rawTube = apvts.getRawParameterValue (pid::tube);
 }
 
 bool KannaAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -40,6 +41,7 @@ EngineParams KannaAudioProcessor::readParams() const noexcept
     p.harm = (double) rawHarm->load() / 100.0;
     p.outputDb = (double) rawOutput->load();
     p.bypass = rawBypass->load() > 0.5f;
+    p.tube = rawTube->load() > 0.5f;
     return p;
 }
 
@@ -111,11 +113,14 @@ void KannaAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
             audioSinceReset = false;
         }
     }
-    engine.setParams (readParams());
+    const auto params = readParams();
+    if (! audioSinceReset)
+        engine.snapTube (params.tube);      // nothing has run since the filters were emptied: no fade to make
+    engine.setParams (params);
 
     if (engine.isTransparent())
     {
-        // nothing is cut or boosted, Output is at 0 dB (or the plug-in is bypassed): the buffer is left alone, bit for bit
+        // nothing is cut or boosted, TUBE is off, Output is at 0 dB: the buffer is left alone, bit for bit
         double sum = 0.0;
         for (int c = 0; c < nCh; ++c)
         {
@@ -223,8 +228,9 @@ void KannaAudioProcessor::setStateInformation (const void* data, int sizeInBytes
         return;
     if (auto* st = xml->getChildByName (apvts.state.getType()))
     {
-        // a parameter the saved state does not have goes to its default; JUCE would otherwise leave whatever
-        // value the instance had before
+        // a parameter the saved state does not have goes to its default (whatever value the instance had before),
+        // except TUBE: a state without it was saved by Kanna 1.0 or 1.1, which had no tube stage, so it goes off
+        // and the session sounds as it did. (Every state 1.2 saves has it: the parameter tree holds all of them.)
         auto tree = juce::ValueTree::fromXml (*st);
         for (auto* p : getParameters())
             if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
@@ -232,7 +238,7 @@ void KannaAudioProcessor::setStateInformation (const void* data, int sizeInBytes
                 {
                     juce::ValueTree v ("PARAM");
                     v.setProperty ("id", rp->paramID, nullptr);
-                    v.setProperty ("value", rp->convertFrom0to1 (rp->getDefaultValue()), nullptr);
+                    v.setProperty ("value", rp->paramID == pid::tube ? 0.0f : rp->convertFrom0to1 (rp->getDefaultValue()), nullptr);
                     tree.appendChild (v, nullptr);
                 }
         apvts.replaceState (tree);

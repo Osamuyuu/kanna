@@ -10,7 +10,7 @@ namespace kanna
 
 /** Everything inside the plug-in window, at its design size of 1176 x 544 (the editor scales this as a whole
     for the UI scale setting). The fixed parts of the panel are drawn once into an image; only what moves
-    (knobs, lamps, needle, value boxes, lever, curve glyphs, buttons) is a component. */
+    (knobs, lamps, needle, value boxes, levers, curve glyphs, buttons) is a component. */
 class MainView : public juce::Component,
                  private juce::Timer,
                  private juce::ChangeListener
@@ -49,7 +49,8 @@ public:
     NeedleMeter meter;
     PointerKnob harmKnob, outputKnob;
     ValueBox harmValue, outputValue;
-    LeverSwitch lever;
+    LeverSwitch lever;          // IN
+    LeverSwitch tubeLever;      // TUBE
     juce::TextButton undoButton { "Undo" }, redoButton { "Redo" };
     GearButton gearButton;
     juce::Label hintLabel, versionLabel;

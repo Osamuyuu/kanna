@@ -414,24 +414,39 @@ void NeedleMeter::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-LeverSwitch::LeverSwitch (juce::AudioProcessorValueTreeState& state, const juce::String& paramID)
-    : attachment (*state.getParameter (paramID), [this] (float v)
+LeverSwitch::LeverSwitch (juce::AudioProcessorValueTreeState& state, const juce::String& paramID, bool upWhenOnIn,
+                          const juce::String& lampOffWhenOnID)
+    : upWhenOn (upWhenOnIn),
+      attachment (*state.getParameter (paramID), [this] (float v)
       {
-          const bool b = v > 0.5f;
-          if (b != bypassed)
+          const bool u = (v > 0.5f) == upWhenOn;
+          if (u != up)
           {
-              bypassed = b;
+              up = u;
               redraw (*this);
           }
       }, nullptr)
 {
+    if (lampOffWhenOnID.isNotEmpty())
+    {
+        lampAttachment = std::make_unique<juce::ParameterAttachment> (*state.getParameter (lampOffWhenOnID), [this] (float v)
+        {
+            const bool off = v > 0.5f;
+            if (off != lampOff)
+            {
+                lampOff = off;
+                redraw (*this);
+            }
+        }, nullptr);
+        lampAttachment->sendInitialUpdate();
+    }
     attachment.sendInitialUpdate();
 }
 
 void LeverSwitch::mouseUp (const juce::MouseEvent& e)
 {
     if (getLocalBounds().toFloat().contains (e.position))
-        attachment.setValueAsCompleteGesture (bypassed ? 0.0f : 1.0f);
+        attachment.setValueAsCompleteGesture (up == upWhenOn ? 0.0f : 1.0f);      // the other position
 }
 
 void LeverSwitch::paint (juce::Graphics& g)
@@ -455,8 +470,8 @@ void LeverSwitch::paint (juce::Graphics& g)
     g.setColour (p.screwSlot.withAlpha (0.6f));
     g.strokePath (nut, juce::PathStrokeType (0.8f));
 
-    // lever: up = in circuit, down = bypassed
-    const float dir = bypassed ? 1.0f : -1.0f;
+    // lever: up or down
+    const float dir = up ? -1.0f : 1.0f;
     juce::Path lever;
     lever.startNewSubPath (c.x - 3.5f, c.y);
     lever.lineTo (c.x - 5.0f, c.y + dir * 20.0f);
@@ -472,7 +487,7 @@ void LeverSwitch::paint (juce::Graphics& g)
     g.setColour (p.screwLo);
     g.fillEllipse (c.x - 4.0f, c.y - 4.0f, 8.0f, 8.0f);
 
-    drawLamp (g, { c.x + 36.0f, c.y }, 6.0f, bypassed ? 0.0f : 1.0f);
+    drawLamp (g, lampCentre(), 6.0f, isLampLit() ? 1.0f : 0.0f);
 }
 
 //==============================================================================

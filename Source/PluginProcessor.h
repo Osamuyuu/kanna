@@ -90,6 +90,7 @@ private:
     std::atomic<float>* rawHarm = nullptr;
     std::atomic<float>* rawOutput = nullptr;
     std::atomic<float>* rawBypass = nullptr;
+    std::atomic<float>* rawTube = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KannaAudioProcessor)
 };

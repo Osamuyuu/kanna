@@ -18,11 +18,33 @@ struct EngineParams
     double harm = 1.0;          // 1 = 100 %
     double outputDb = 0.0;
     bool bypass = false;
+    bool tube = false;          // the tube stage's own harmonics (TUBE); off here = the engine of Kanna 1.1
 };
 
 /** Harmonic amounts: 2nd and 3rd harmonic of a steady sine, relative to the part of it the band cut away. */
 constexpr double kC2[kNumBands] = { 0.06, 0.06, 0.04 };
 constexpr double kC3[kNumBands] = { 0.02, 0.015, 0.0 };
+
+/** TUBE: the harmonics of the make-up amplifier and the output transformer that follow a passive equalizer of the
+    kind Kanna takes after, made from the EQ's output (whatever the cuts) and added to it. Levels: a sine whose peak
+    reaches full scale is +22 dBu, so -18 dBFS = +4 dBu = 0 VU (as in Kohaku).
+    - Amplifier: 2nd harmonic = the sine's peak level (dBFS) - 62.7 dB, 1 dB more for every dB of level (-80.7 dB at
+      -18 dBFS, -62.7 dB at 0 dBFS), the same at every frequency (the DC blocks take 0.35 dB off it at 20 Hz). A
+      straight line through a published Audio Precision measurement of a current-production unit of that kind (2nd
+      harmonic against level, +8 to +19 dBu; the frequency is not stated there); the other harmonics did not change
+      with level in it.
+    - Output transformer (an estimate: no measurement of that unit's transformer was found): 3rd harmonic from the
+      flux, which goes as level / frequency: 2 dB more per dB of level and about 12 dB more per octave down (11.6 dB
+      from 100 to 50 Hz), 1 % at 20 Hz at -1 dBFS (+21 dBu, the original's rated maximum peak output); below 10 Hz
+      it stops growing.
+    The 2nd harmonic is made at twice the rate below 88.2 kHz, through half-band filters of the design JUCE's
+    oversampling uses for the harmonics of the cuts (polyphase IIR), with 55 dB of stopband: it is at least 62.7 dB
+    under the signal. The flux is low-passed, so its 3rd harmonic is made at the host rate. Nothing linear is added:
+    the 2nd-order term has none, the 3rd-order term has its fundamental taken out (as in the waveshaper of the cuts),
+    and there is a DC block before and after the stage. HARMONICS does not change them. */
+constexpr double kTubeH2At0dBFS = -62.7;      // dB, the 2nd harmonic of a 0 dBFS sine (and 1 dB less per dB less)
+constexpr double kTubeFluxHz = 10.0;          // the flux is the integral of the signal above this, the signal below it
+constexpr double kTubeC3 = 0.0953;            // 3rd harmonic: 1 % at 20 Hz at -1 dBFS (set with this flux corner)
 
 /** Three band EQ that cuts (and boosts a little). Every band takes what its cut removed (input minus output of
     the cut), tidies it into the "material" for its harmonics, and a waveshaper turns that into 2nd (+ 3rd)
@@ -31,7 +53,9 @@ constexpr double kC3[kNumBands] = { 0.02, 0.015, 0.0 };
     amount, so a boost and a cut of the same amount together leave the curve flat. A boost makes no harmonics.
 
     The EQ runs at the host rate in double precision and is minimum phase (no latency). The harmonics are
-    made at twice the rate (below 88.2 kHz) and are not latency compensated. */
+    made at twice the rate (below 88.2 kHz) and are not latency compensated.
+    With TUBE on, the tube stage's harmonics of the EQ's output are added too (see kTubeH2At0dBFS); with it off the
+    engine runs exactly as in Kanna 1.1. */
 class Engine
 {
 public:
@@ -39,9 +63,13 @@ public:
     void reset (const EngineParams&);          // empties every filter, snaps the smoothers to these settings
 
     void setParams (const EngineParams&);      // once per block, before isTransparent() / process()
+    /** TUBE at once as given, without its fade (before the first block after a reset, when there is nothing to
+        fade from: a session loaded after prepareToPlay then starts with TUBE as saved). */
+    void snapTube (bool on) noexcept;
 
     /** True when the output of the next block is the input, bit for bit, whatever its length:
-        no cut and no boost anywhere (and long enough for every tail to be gone), Output at exactly 0 dB, no bypass fade. */
+        no cut and no boost anywhere (and long enough for every tail to be gone), TUBE off (and its fade over),
+        Output at exactly 0 dB, no bypass fade. */
     bool isTransparent() const noexcept;
     /** True when the output is the bypassed input in full: Bypass is on and its fade is over. */
     bool isFullyBypassed() const noexcept    { return ! sBypass.isSmoothing() && sBypass.getCurrentValue() >= 1.0; }
@@ -122,10 +150,15 @@ private:
     int stepAmount (Amount&, double maxDb) noexcept;
     void startFade (Band&, int band, int freqIndex) noexcept;
     void processSegment (double* const* io, int n) noexcept;
+    template <bool withTube> void addHarmonics (double* const* io, float* const* mat, int n) noexcept;
     void processBand (int band, double* const* io, int n) noexcept;
     void shapeBand (int band, float* const* s, int n) noexcept;
     void resetBranch() noexcept;
     void meter (double& slot, double sum, int n) noexcept;
+    void makeTube (const double* const* in, int n) noexcept;     // the tube stage's harmonics of 'in' into tubeOut
+    template <int numChannels> void runTube (const double* const* in, int n) noexcept;
+    void tubeFadeDone() noexcept;
+    void resetTube() noexcept;
 
     double fs = 44100.0, fsShaper = 88200.0;
     int nCh = 2, maxBlock = 512, osFactor = 2;
@@ -142,6 +175,25 @@ private:
 
     juce::SmoothedValue<double> sHarm, sOut, sBypass;
     double msHarm[kNumBands] {}, msHarmTotal = 0.0, msOut = 0.0;
+
+    // TUBE. Idle (nothing runs, nothing is added) while it is off and its fade is over.
+    juce::SmoothedValue<double> sTube;
+    bool tubeIdle = true;
+    juce::AudioBuffer<double> tubeOut;      // what the tube stage adds (after its fade)
+    double tubeK2 = 0.0, tubeFluxA = 0.0, tubeH3Gain = 0.0, tubeMsA = 0.0, tubeInR = 0.0, tubeOutA = 0.0;
+    // the amplifier's oversampling: the polyphase IIR half-band of JUCE's Oversampling (its design), up, the square
+    // and down fused sample by sample; coefficients: the direct path's two, then the delayed path's two
+    static constexpr int kTubeHalfBand = 4;
+    double tubeUp[kTubeHalfBand] {}, tubeDown[kTubeHalfBand] {};
+    bool tubeOversample = true;
+    struct TubeState
+    {
+        double inX = 0.0, inY = 0.0;        // the DC block before the stage
+        double flux = 0.0, ms = 0.0, lastD = 0.0;
+        double up[kTubeHalfBand] {}, down[kTubeHalfBand] {}, downDelay = 0.0;
+        double outMean = 0.0;               // the DC block after it
+    };
+    TubeState tubeState[kMaxChannels];
 };
 
 } // namespace kanna

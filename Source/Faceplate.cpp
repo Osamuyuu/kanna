@@ -437,7 +437,10 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
             }
             engrave (g, p, k.caption, { k.x - 60.0f, geo::kSmallCaptionTop, 120.0f, geo::kSmallCaptionHeight }, uiFont (15.0f, true), J::centred, p.ink);
         }
-        engrave (g, p, "IN", { geo::kLeverX - 62.0f, geo::kLeverY - 10.0f, 36.0f, 20.0f }, uiFont (15.0f, true), J::centredRight, p.ink);
+        // the levers' names, to the left of each lever
+        const float nameRightIn = geo::kLeverX - geo::kLeverNameRight, nameRightTube = geo::kTubeLeverX - geo::kLeverNameRight;
+        engrave (g, p, "IN", { nameRightIn - 36.0f, geo::kLeverY - 10.0f, 36.0f, 20.0f }, uiFont (15.0f, true), J::centredRight, p.ink);
+        engrave (g, p, "TUBE", { nameRightTube - 48.0f, geo::kLeverY - 10.0f, 48.0f, 20.0f }, uiFont (15.0f, true), J::centredRight, p.ink);
     }
 
     // ---- hint bar

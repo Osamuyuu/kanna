@@ -320,7 +320,7 @@ int main (int argc, char* argv[])
         check1 ("first open: Sakura theme", currentTheme() == ThemeId::Sakura);
         check1 ("first open: Undo and Redo greyed out", ! view->undoButton.isEnabled() && ! view->redoButton.isEnabled());
         check1 ("first open: default hint in the hint bar", view->hintLabel.getText() == MainView::defaultHint());
-        check1 ("version in the hint bar", view->versionLabel.getText() == "Kanna 1.1.0");
+        check1 ("version in the hint bar", view->versionLabel.getText() == "Kanna 1.2.0");
         for (int b = 0; b < kNumBands; ++b)
             check ("first open: lamp " + String (b) + " off", view->module (b).lamp.getBrightness(), 0.0f, 0.0f);
     }
@@ -815,6 +815,64 @@ int main (int argc, char* argv[])
         settle();
     }
 
+    // ================================================================ U18 the TUBE lever: on in a new instance, a click is one undo step,
+    // its lamp is lit while it is up and the plug-in is not bypassed
+    {
+        auto& tl = view->tubeLever;
+        settle();
+        check ("U18 a new instance: TUBE on", get (pid::tube), 1.0f, 0.0f);
+        check1 ("U18 ... the TUBE lever up and its lamp lit", tl.isUp() && tl.isLampLit());
+        proc->beginUserAction();
+        proc->undoManager.clearUndoHistory();
+        view->refreshUndoButtons();
+        const int g0 = gestures.begins;
+        clickRaw (tl, tl.leverCentre(), left);
+        check ("U18 a click on the TUBE lever: TUBE off", get (pid::tube), 0.0f, 0.0f);
+        check1 ("U18 ... the lever down, its lamp out", ! tl.isUp() && ! tl.isLampLit());
+        check1 ("U18 ... one gesture, begun and ended", gestures.begins == g0 + 1 && gestures.ends == gestures.begins);
+        check1 ("U18 ... Undo lit at once", view->undoButton.isEnabled());
+        press (view->undoButton);
+        check ("U18 one Undo: TUBE on again", get (pid::tube), 1.0f, 0.0f);
+        check1 ("U18 ... the lever up, and nothing left to undo", tl.isUp() && ! view->undoButton.isEnabled());
+        press (view->redoButton);
+        check ("U18 Redo: off", get (pid::tube), 0.0f, 0.0f);
+        clickRaw (tl, tl.leverCentre(), left);
+        check ("U18 a second click: on", get (pid::tube), 1.0f, 0.0f);
+        press (view->undoButton);
+        press (view->undoButton);
+        check ("U18 two Undos: the two clicks back (on, as it started)", get (pid::tube), 1.0f, 0.0f);
+
+        // the lamp as drawn: brighter lit than out
+        auto lampLum = [&]
+        {
+            const auto img = snapshot (tl);
+            const auto c = tl.lampCentre().toInt();
+            return img.getPixelAt (c.x, c.y + 2).getPerceivedBrightness();
+        };
+        const float lit = lampLum();
+        setP (pid::bypass, 1.0f);
+        check1 ("U18 bypassed: the TUBE lever stays up, its lamp goes out (at once, no timer)", tl.isUp() && ! tl.isLampLit());
+        const float outLum = lampLum();
+        say ("    TUBE lamp brightness lit / out: " + String (lit, 3) + " / " + String (outLum, 3));
+        check1 ("U18 ... the lamp is drawn darker when out", outLum < lit - 0.1f);
+        setP (pid::bypass, 0.0f);
+        check1 ("U18 ... back in: lit again", tl.isUp() && tl.isLampLit());
+        setP (pid::tube, 0.0f);
+        check1 ("U18 the host switches TUBE off: lever down, lamp out", ! tl.isUp() && ! tl.isLampLit());
+        setP (pid::tube, 1.0f);
+        check1 ("U18 ... and on: up, lit", tl.isUp() && tl.isLampLit());
+
+        // the two levers are separate
+        clickRaw (view->lever, view->lever.leverCentre(), left);
+        check1 ("U18 the IN lever down: Bypass on, TUBE still on, the TUBE lever still up", get (pid::bypass) == 1.0f && get (pid::tube) == 1.0f && tl.isUp());
+        press (view->undoButton);
+        check1 ("U18 ... one Undo: Bypass off, TUBE on", get (pid::bypass) == 0.0f && get (pid::tube) == 1.0f);
+        check1 ("U18 the IN lever and the TUBE lever are different controls on the same row",
+                &tl != &view->lever && std::abs (tl.getBounds().getCentreY() - view->lever.getBounds().getCentreY()) == 0
+                    && tl.getBounds().getCentreX() < view->lever.getBounds().getCentreX());
+        settle();
+    }
+
     // ================================================================ U11 / U12 / U5 again, the way JUCE itself delivers the mouse
     // (through a window that exists only in memory: nothing above calls the editor's handlers for it)
     {
@@ -894,6 +952,12 @@ int main (int argc, char* argv[])
             realClick (s, s.numberCentre (1), 40);
             check ("U5 real mouse: a number double-clicked = that number (250 Hz)", get (pid::lowFreq), 1.0f, 0.0f);
 
+            realClick (view->tubeLever, view->tubeLever.leverCentre(), 2000);
+            check ("U18 real mouse: a click on the TUBE lever = TUBE off", get (pid::tube), 0.0f, 0.0f);
+            check1 ("U18 real mouse: ... Undo lit at once", view->undoButton.isEnabled());
+            press (view->undoButton);
+            check ("U18 real mouse: ... one Undo: on again", get (pid::tube), 1.0f, 0.0f);
+
             realClick (view->lever, view->lever.leverCentre(), 2000);
             check ("U12 real mouse: lever down = bypass", get (pid::bypass), 1.0f, 0.0f);
             check1 ("U12 real mouse: ... Undo lit at once", view->undoButton.isEnabled());
@@ -958,6 +1022,10 @@ int main (int argc, char* argv[])
         check ("U10 host sets Output: knob", (float) view->outputKnob.getValue(), -3.0f, 0.01f);
         check1 ("U10 ... value box", view->outputValue.getText() == "-3.0 dB");
         check1 ("U10 host sets Bypass: lever down", ! view->lever.isIn());
+        setP (pid::tube, 0.0f);
+        check1 ("U10 host sets TUBE off: the TUBE lever down", ! view->tubeLever.isUp());
+        setP (pid::tube, 1.0f);
+        check1 ("U10 ... and on: up", view->tubeLever.isUp());
         setP (pid::bypass, 0.0f);
         settle();
         check1 ("U10 ... and up again", view->lever.isIn());
@@ -1002,6 +1070,15 @@ int main (int argc, char* argv[])
         check1 ("U13 hint: HARMONICS knob", view->hintFor (&view->harmKnob).contains ("100 %"));
         check1 ("U13 hint: OUTPUT knob", view->hintFor (&view->outputKnob).startsWith ("OUTPUT"));
         check1 ("U13 hint: IN lever", view->hintFor (&view->lever).startsWith ("IN"));
+        {
+            const auto h = view->hintFor (&view->tubeLever);
+            check1 ("U13 hint: TUBE lever: what it is (the tube's own harmonics), that they come without a cut and grow with the level, "
+                    "and that projects of 1.1 and before open with it off",
+                    h.startsWith ("TUBE") && h.contains (ko (u8"진공관 기본 배음")) && h.contains (ko (u8"깎지 않아도"))
+                        && h.contains (ko (u8"소리가 클수록")) && h.contains (ko (u8"1.1 이하")) && h.contains (ko (u8"꺼진 채")));
+        }
+        check1 ("U13 hint: HARMONICS says it leaves TUBE's harmonics alone", view->hintFor (&view->harmKnob).contains (ko (u8"TUBE 배음은 바꾸지 않음")));
+        check1 ("U13 hint: the meter says TUBE's harmonics are in its reading", view->hintFor (&view->meter).contains (ko (u8"TUBE 포함")));
         check1 ("U13 hint: Undo / Redo / gear", view->hintFor (&view->undoButton).isNotEmpty() && view->hintFor (&view->redoButton).isNotEmpty()
                                                  && view->hintFor (&view->gearButton).contains ("Sakura"));
         check1 ("U13 hint: the panel itself = the default text", view->hintFor (view) == MainView::defaultHint());
@@ -1148,6 +1225,7 @@ int main (int argc, char* argv[])
                                             std::make_tuple ((Component*) &view->harmValue, "HARMONICS value", true),
                                             std::make_tuple ((Component*) &view->outputValue, "OUTPUT value", true),
                                             std::make_tuple ((Component*) &view->lever, "IN lever", false),
+                                            std::make_tuple ((Component*) &view->tubeLever, "TUBE lever", false),
                                             std::make_tuple ((Component*) &view->undoButton, "Undo", true),
                                             std::make_tuple ((Component*) &view->redoButton, "Redo", true),
                                             std::make_tuple ((Component*) &view->gearButton, "gear", true),
@@ -1191,11 +1269,13 @@ int main (int argc, char* argv[])
             }
             circles.push_back ({ "a lamp", view->module (b).lamp.getBounds().toFloat().getCentre(), geo::kLampRadius + 2.0f });
         }
+        for (auto* lv : { &view->lever, &view->tubeLever })
         {
-            const auto c = view->lever.getPosition().toFloat() + view->lever.leverCentre();
-            circles.push_back ({ "the lever's nut", c, 11.0f });
-            solidRects.push_back ({ "the lever", Rectangle<float> (c.x - 5.0f, c.y - 24.0f, 10.0f, 48.0f) });
-            circles.push_back ({ "the lever's lamp", c + Point<float> (36.0f, 0.0f), 8.0f });
+            const String name (lv == &view->lever ? "the IN lever" : "the TUBE lever");
+            const auto c = lv->getPosition().toFloat() + lv->leverCentre();
+            circles.push_back ({ name + "'s nut", c, 11.0f });
+            solidRects.push_back ({ name, Rectangle<float> (c.x - 5.0f, c.y - 24.0f, 10.0f, 48.0f) });
+            circles.push_back ({ name + "'s lamp", lv->getPosition().toFloat() + lv->lampCentre(), 8.0f });
         }
         // the grooves between the sections, and the rack ears
         std::vector<Rectangle<float>> grooves;
@@ -1273,7 +1353,7 @@ int main (int argc, char* argv[])
         for (int k = 0; k < jmin (8, problems.size()); ++k)
             say ("      " + problems[k]);
         check1 ("U17 " + where + ": nothing clipped, overlapping or across a groove (" + String (problems.size()) + " problems)",
-                problems.isEmpty() && parts.size() == 32 && log.size() > 90);
+                problems.isEmpty() && parts.size() == 33 && log.size() > 90);
     };
 
     // ================================================================ U1 / U9 themes and scales
@@ -1376,6 +1456,7 @@ int main (int argc, char* argv[])
         setP (pid::lowBoost, 1.25f);
         setP (pid::midBoost, 4.4f);
         setP (pid::highBoost, 6.0f);
+        setP (pid::tube, 0.0f);         // on in a new instance: off makes its round trip mean something
         MemoryBlock mb;
         proc->getStateInformation (mb);
         auto proc2 = std::make_unique<KannaAudioProcessor>();
@@ -1388,8 +1469,9 @@ int main (int argc, char* argv[])
                 if (std::abs (a->getValue() - proc2->apvts.getParameter (a->paramID)->getValue()) > 1.0e-6f)
                     ++mism;
             }
-        check ("M26 twelve parameters", (float) count, 12.0f, 0.0f);
-        check ("M26 state round trip mismatches (boosts included)", (float) mism, 0.0f, 0.0f);
+        check ("M26 thirteen parameters", (float) count, 13.0f, 0.0f);
+        check ("M26 state round trip mismatches (boosts and TUBE included)", (float) mism, 0.0f, 0.0f);
+        check ("M26 ... TUBE off loaded into an instance where it was on", proc2->apvts.getParameter (pid::tube)->getValue(), 0.0f, 0.0f);
 
         // a state without some of the parameters loads them at their defaults, whatever the instance had before
         auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
@@ -1415,6 +1497,36 @@ int main (int argc, char* argv[])
         check ("M26 missing High Cut -> 0 dB", get2 (pid::highCut), 0.0f, 0.0f);
         check ("M26 missing Mid Freq -> 500 Hz", get2 (pid::midFreq), 0.0f, 0.0f);
         check ("M26 the rest loads", get2 (pid::lowCut), 3.3f, 1.0e-3f);
+        check ("M26 ... TUBE as saved (off)", get2 (pid::tube), 0.0f, 0.0f);
+        // a state without TUBE is one saved by 1.0 or 1.1: TUBE goes off, also where it was on
+        {
+            auto noTube = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+            bool found = false;
+            if (noTube != nullptr)
+                if (auto* st = noTube->getChildByName (proc->apvts.state.getType()))
+                    for (auto* e = st->getFirstChildElement(); e != nullptr; e = e->getNextElement())
+                        if (e->getStringAttribute ("id") == pid::tube)
+                        {
+                            st->removeChildElement (e, true);
+                            found = true;
+                            break;
+                        }
+            MemoryBlock withoutTube;
+            if (noTube != nullptr)
+                AudioProcessor::copyXmlToBinary (*noTube, withoutTube);
+            auto* q = proc2->apvts.getParameter (pid::tube);
+            q->setValueNotifyingHost (1.0f);
+            proc2->setStateInformation (withoutTube.getData(), (int) withoutTube.getSize());
+            check1 ("M26 a state without TUBE (as 1.0 / 1.1 saved them), loaded where TUBE was on: TUBE off", found && get2 (pid::tube) == 0.0f);
+            check ("M26 ... the rest as saved", get2 (pid::midBoost), 4.4f, 1.0e-3f);
+            q->setValueNotifyingHost (1.0f);
+            proc2->setStateInformation (mb.getData(), (int) mb.getSize());
+            check ("M26 ... and a state that has TUBE (off) loads it as saved", get2 (pid::tube), 0.0f, 0.0f);
+        }
+        {
+            auto fresh = std::make_unique<KannaAudioProcessor>();
+            check ("M26 a new instance has TUBE on", fresh->apvts.getParameter (pid::tube)->getValue(), 1.0f, 0.0f);
+        }
         proc2->setStateInformation ("garbage", 7);
         check ("M26 a damaged state changes nothing", get2 (pid::lowCut), 3.3f, 1.0e-3f);
 
@@ -1441,6 +1553,7 @@ int main (int argc, char* argv[])
                 auto* q = proc3->apvts.getParameter (*id);
                 q->setValueNotifyingHost (q->convertTo0to1 (5.0f));
             }
+            proc3->apvts.getParameter (pid::tube)->setValueNotifyingHost (1.0f);
             proc3->setStateInformation (v100.getData(), (int) v100.getSize());
             auto get3 = [&] (const String& id) { auto* q = proc3->apvts.getParameter (id); return q->convertFrom0to1 (q->getValue()); };
             check1 ("M26 a Kanna 1.0.0 state (" + String ((int) v100.getSize()) + " bytes, as tests/data holds it) loads: the nine as saved",
@@ -1450,7 +1563,39 @@ int main (int argc, char* argv[])
                         && std::abs (get3 (pid::output) + 4.5f) < 1.0e-3f && get3 (pid::bypass) == 0.0f);
             check1 ("M26 ... and every BOOST at 0 dB (they were at 5 dB before)",
                     get3 (pid::lowBoost) == 0.0f && get3 (pid::midBoost) == 0.0f && get3 (pid::highBoost) == 0.0f);
+            check1 ("M26 ... and TUBE off (it was on before)", get3 (pid::tube) == 0.0f);
             check1 ("M26 ... and nothing to undo", ! proc3->undoManager.canUndo());
+        }
+
+        // a state written by Kanna 1.1.0: the text its getStateInformation() wrote into tests/data/state_1.1.0_vst3.bin
+        // (saved by the public 1.1.0 Windows VST3 through KannaHost). Loaded where TUBE is on: the twelve as saved, TUBE off.
+        {
+            const String old110 ("<?xml version=\"1.0\" encoding=\"UTF-8\"?> <KannaState version=\"1\"><KANNA>"
+                                 "<PARAM id=\"bypass\" value=\"0.0\"/><PARAM id=\"harm\" value=\"85.0\"/>"
+                                 "<PARAM id=\"highBoost\" value=\"4.199999809265137\"/><PARAM id=\"highCut\" value=\"6.599999904632568\"/>"
+                                 "<PARAM id=\"highFreq\" value=\"1.0\"/><PARAM id=\"lowBoost\" value=\"1.5\"/>"
+                                 "<PARAM id=\"lowCut\" value=\"5.199999809265137\"/><PARAM id=\"lowFreq\" value=\"1.0\"/>"
+                                 "<PARAM id=\"midBoost\" value=\"3.299999952316284\"/><PARAM id=\"midCut\" value=\"2.399999856948853\"/>"
+                                 "<PARAM id=\"midFreq\" value=\"2.0\"/><PARAM id=\"output\" value=\"2.5\"/></KANNA></KannaState>");
+            MemoryBlock v110;
+            {
+                MemoryOutputStream os (v110, false);
+                os.writeInt (0x21324356);       // "VC2!"
+                os.writeInt ((int) old110.getNumBytesAsUTF8());
+                os.write (old110.toRawUTF8(), old110.getNumBytesAsUTF8());
+                os.writeByte (0);
+            }
+            auto proc4 = std::make_unique<KannaAudioProcessor>();
+            proc4->apvts.getParameter (pid::tube)->setValueNotifyingHost (1.0f);
+            proc4->setStateInformation (v110.getData(), (int) v110.getSize());
+            auto get4 = [&] (const String& id) { auto* q = proc4->apvts.getParameter (id); return q->convertFrom0to1 (q->getValue()); };
+            check1 ("M26 a Kanna 1.1.0 state (" + String ((int) v110.getSize()) + " bytes, as tests/data holds it) loads: the twelve as saved",
+                    get4 (pid::lowFreq) == 1.0f && std::abs (get4 (pid::lowCut) - 5.2f) < 1.0e-3f && std::abs (get4 (pid::lowBoost) - 1.5f) < 1.0e-3f
+                        && get4 (pid::midFreq) == 2.0f && std::abs (get4 (pid::midCut) - 2.4f) < 1.0e-3f && std::abs (get4 (pid::midBoost) - 3.3f) < 1.0e-3f
+                        && get4 (pid::highFreq) == 1.0f && std::abs (get4 (pid::highCut) - 6.6f) < 1.0e-3f && std::abs (get4 (pid::highBoost) - 4.2f) < 1.0e-3f
+                        && std::abs (get4 (pid::harm) - 85.0f) < 1.0e-3f && std::abs (get4 (pid::output) - 2.5f) < 1.0e-3f && get4 (pid::bypass) == 0.0f);
+            check1 ("M26 ... and TUBE off (it was on before)", get4 (pid::tube) == 0.0f);
+            check1 ("M26 ... and nothing to undo", ! proc4->undoManager.canUndo());
         }
     }
 
@@ -1490,6 +1635,126 @@ int main (int argc, char* argv[])
         // would call an empty name "Untitled") is called None
         check1 ("one program, named None (got " + String (fresh->getNumPrograms()) + ", \"" + fresh->getProgramName (0) + "\")",
                 fresh->getNumPrograms() == 1 && fresh->getProgramName (0) == "None" && fresh->getCurrentProgram() == 0);
+    }
+
+    // ================================================================ M32 TUBE through the real processor (48 kHz, blocks of 512,
+    // a 100 Hz tone at -6 dBFS, nothing cut): what it adds, its switch, HARMONICS, Bypass, the meters
+    {
+        const double fs = 48000.0;
+        const int blk = 512;
+        auto toneAt = [&] (int i) { return (float) (0.5 * std::sin (2.0 * MathConstants<double>::pi * 100.0 * i / fs)); };
+        struct Run { std::vector<float> x, y; float harmTotalDb = -120.0f, bandDb[kNumBands] {}; };
+        // 'blocks' blocks of the tone (or silence); hook (k) is called before block k (to switch things)
+        auto run = [&] (bool tubeOn, int blocks, bool silent, std::function<void (KannaAudioProcessor&, int)> hook = {}, float harm = 100.0f)
+        {
+            Run r;
+            auto p = std::make_unique<KannaAudioProcessor>();
+            p->setPlayConfigDetails (2, 2, fs, blk);
+            p->apvts.getParameter (pid::tube)->setValueNotifyingHost (tubeOn ? 1.0f : 0.0f);
+            auto* hq = p->apvts.getParameter (pid::harm);
+            hq->setValueNotifyingHost (hq->convertTo0to1 (harm));
+            p->prepareToPlay (fs, blk);
+            AudioBuffer<float> buf (2, blk);
+            MidiBuffer midi;
+            for (int k = 0; k < blocks; ++k)
+            {
+                if (hook)
+                    hook (*p, k);
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < blk; ++i)
+                        buf.setSample (c, i, silent ? 0.0f : toneAt (k * blk + i));
+                for (int i = 0; i < blk; ++i)
+                    r.x.push_back (buf.getSample (0, i));
+                p->processBlock (buf, midi);
+                for (int i = 0; i < blk; ++i)
+                    r.y.push_back (buf.getSample (0, i));
+            }
+            r.harmTotalDb = p->harmTotalDb.load();
+            for (int b = 0; b < kNumBands; ++b)
+                r.bandDb[b] = p->harmDb[b].load();
+            return r;
+        };
+        auto same = [] (const Run& r, size_t from) { return std::equal (r.x.begin() + (long) from, r.x.end(), r.y.begin() + (long) from); };
+        auto peakAdded = [] (const Run& r, size_t from, size_t to)
+        {
+            float m = 0.0f;
+            for (size_t i = from; i < jmin (to, r.x.size()); ++i)
+                m = jmax (m, std::abs (r.y[i] - r.x[i]));
+            return m;
+        };
+        const auto at = [&] (double seconds) { return (size_t) std::lround (seconds * fs); };
+
+        const auto quiet = run (true, 40, true);
+        float peak = 0.0f;
+        for (auto v : quiet.y)
+            peak = jmax (peak, std::abs (v));
+        check ("M32 TUBE on, silence in: silence out (peak)", peak, 0.0f, 0.0f);
+
+        const auto on = run (true, 100, false);
+        const auto off = run (false, 100, false);
+        check1 ("M32 TUBE off, nothing cut: the output is the input bit for bit from the first sample", same (off, 0));
+        double sumAdded = 0.0, sumTone = 0.0;
+        for (size_t i = at (0.5); i < on.x.size(); ++i)
+        {
+            sumAdded += (double) (on.y[i] - on.x[i]) * (on.y[i] - on.x[i]);
+            sumTone += (double) on.x[i] * on.x[i];
+        }
+        const double addedDb = 10.0 * std::log10 (jmax (1.0e-30, sumAdded / sumTone));
+        say ("    TUBE on, 100 Hz at -6 dBFS, nothing cut: it adds " + String (addedDb, 1) + " dB against the tone (2nd -68.7, 3rd -75.1 dB in the design)");
+        check1 ("M32 TUBE on, nothing cut: it adds its harmonics (" + String (addedDb, 1) + " dB against the tone, between -72 and -64 dB)",
+                addedDb > -72.0 && addedDb < -64.0);
+        check1 ("M32 ... the meter reads them (" + String (on.harmTotalDb, 1) + " dBFS) and every band's lamp level is none",
+                on.harmTotalDb > -100.0f && on.bandDb[Low] == -120.0f && on.bandDb[Mid] == -120.0f && on.bandDb[High] == -120.0f);
+        check1 ("M32 ... with TUBE off the meter reads nothing", off.harmTotalDb == -120.0f);
+
+        // the switch: a 20 ms fade either way; off, and nothing is added from then on
+        const int switchBlock = 47;          // 1.0 s
+        const size_t sw = (size_t) switchBlock * blk;
+        const auto goesOff = run (true, 100, false, [&] (KannaAudioProcessor& p, int k) { if (k == switchBlock) p.apvts.getParameter (pid::tube)->setValueNotifyingHost (0.0f); });
+        const float before = peakAdded (goesOff, sw - at (0.02), sw), justAfter = peakAdded (goesOff, sw, sw + at (0.002));
+        say ("    TUBE switched off: added peak in the 20 ms before " + String::formatted ("%.3g", (double) before) + ", in the first 2 ms after "
+             + String::formatted ("%.3g", (double) justAfter));
+        check1 ("M32 TUBE switched off while the tone runs: it fades (the first 2 ms still add over half of what was added before)",
+                justAfter > 0.5f * before && before > 0.0f);
+        check1 ("M32 ... and 21 ms after the switch the output is the input bit for bit", same (goesOff, sw + at (0.021)));
+        const auto goesOn = run (false, 100, false, [&] (KannaAudioProcessor& p, int k) { if (k == switchBlock) p.apvts.getParameter (pid::tube)->setValueNotifyingHost (1.0f); });
+        const float firstMs = peakAdded (goesOn, sw, sw + at (0.001)), later = peakAdded (goesOn, sw + at (0.03), sw + at (0.05));
+        check1 ("M32 TUBE switched on: the input bit for bit up to the switch", same (goesOn, 0) == false && std::equal (goesOn.x.begin(), goesOn.x.begin() + (long) sw, goesOn.y.begin()));
+        check1 ("M32 ... then it fades in (the first ms adds under a fifth of what it adds 30 ms on: " + String::formatted ("%.3g / %.3g", (double) firstMs, (double) later) + ")",
+                firstMs < 0.2f * later && later > 0.0f);
+
+        // HARMONICS changes the harmonics of the cuts only
+        const auto h0 = run (true, 60, false, {}, 0.0f), h200 = run (true, 60, false, {}, 200.0f);
+        check1 ("M32 TUBE on, nothing cut: HARMONICS 0 % and 200 % give the same output bit for bit", h0.y == h200.y);
+
+        // Bypass with TUBE on: the input bit for bit once its fade is over
+        const auto byp = run (true, 100, false, [&] (KannaAudioProcessor& p, int k) { if (k == switchBlock) p.getBypassParameter()->setValueNotifyingHost (1.0f); });
+        check1 ("M32 TUBE on, Bypass switched on: 21 ms later the output is the input bit for bit", same (byp, sw + at (0.021)) && ! same (byp, 0));
+
+        // a session saved by 1.0 / 1.1 (no TUBE in it; here every other parameter at its default) loaded after
+        // prepareToPlay but before any audio, as some hosts do: TUBE is off from the first sample, no fade
+        {
+            auto src = std::make_unique<KannaAudioProcessor>();
+            MemoryBlock st;
+            src->getStateInformation (st);
+            auto xml = AudioProcessor::getXmlFromBinary (st.getData(), (int) st.getSize());
+            bool removed = false;
+            if (xml != nullptr)
+                if (auto* t = xml->getChildByName (src->apvts.state.getType()))
+                    for (auto* e = t->getFirstChildElement(); e != nullptr; e = e->getNextElement())
+                        if (e->getStringAttribute ("id") == pid::tube)
+                        {
+                            t->removeChildElement (e, true);
+                            removed = true;
+                            break;
+                        }
+            MemoryBlock old;
+            if (xml != nullptr)
+                AudioProcessor::copyXmlToBinary (*xml, old);
+            const auto late = run (true, 20, false, [&] (KannaAudioProcessor& p, int k) { if (k == 0) p.setStateInformation (old.getData(), (int) old.getSize()); });
+            check1 ("M32 a state without TUBE loaded after prepareToPlay, before any audio (TUBE was on): the output is the input bit for "
+                    "bit from the first sample (no fade from on)", removed && same (late, 0));
+        }
     }
 
     // ================================================================ M20b the host's bypass through the Audio Unit

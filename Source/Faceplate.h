@@ -50,7 +50,10 @@ namespace geo
     constexpr float kSmallTickIn = 36.0f, kSmallTickOut = 43.0f, kSmallNumberRadius = 56.0f;
     constexpr float kSmallValueTop = kSmallKnobY + 50.0f, kSmallValueWidth = 92.0f, kSmallValueHeight = 24.0f;
     constexpr float kSmallCaptionTop = kSmallKnobY + 78.0f, kSmallCaptionHeight = 18.0f;
-    constexpr float kLeverX = kPivotX, kLeverY = 460.0f;
+    // the bottom row: a lever under each knob, TUBE under HARMONICS and IN under OUTPUT; each has its name to the
+    // left and its lamp to the right
+    constexpr float kTubeLeverX = kHarmX, kLeverX = kOutputX, kLeverY = 460.0f;
+    constexpr float kLeverNameRight = 26.0f;                            // the name ends this far left of the lever
 
     constexpr float kHintTop = (float) kBodyHeight, kVersionWidth = 180.0f;
 }

@@ -29,7 +29,8 @@ MainView::MainView (KannaAudioProcessor& p)
       outputKnob (p.apvts, pid::output, geo::kSmallKnobRadius, hooks),
       harmValue (p.apvts, pid::harm, hooks),
       outputValue (p.apvts, pid::output, hooks),
-      lever (p.apvts, pid::bypass),
+      lever (p.apvts, pid::bypass, false),
+      tubeLever (p.apvts, pid::tube, true, pid::bypass),     // its lamp goes out while the plug-in is bypassed
       proc (p)
 {
     // an edit without a mouse click around it (typed value, wheel) is framed by these
@@ -55,7 +56,7 @@ MainView::MainView (KannaAudioProcessor& p)
         for (auto* c : std::initializer_list<juce::Component*> { &m.glyph, &m.lamp, &m.cut, &m.value, &m.selector, &m.boost, &m.boostValue })
             addAndMakeVisible (c);
     }
-    for (auto* c : std::initializer_list<juce::Component*> { &meter, &harmKnob, &outputKnob, &harmValue, &outputValue, &lever,
+    for (auto* c : std::initializer_list<juce::Component*> { &meter, &harmKnob, &outputKnob, &harmValue, &outputValue, &lever, &tubeLever,
                                                               &undoButton, &redoButton, &gearButton, &hintLabel, &versionLabel })
         addAndMakeVisible (c);
     meter.setInterceptsMouseClicks (true, false);
@@ -112,17 +113,18 @@ MainView::MainView (KannaAudioProcessor& p)
         setHint (m.cut, cutHint[b]);
         setHint (m.value, name + " CUT" + typeHint);
         setHint (m.selector, selHint[b]);
-        setHint (m.lamp, ko (u8"이 밴드가 만드는 배음의 양. 컷이 0이면 꺼집니다"));
+        setHint (m.lamp, ko (u8"이 밴드가 깎아서 만드는 배음의 양. 컷이 0이면 꺼집니다"));
         setHint (m.boost, boostHint[b]);
         setHint (m.boostValue, name + " BOOST" + typeHint);
     }
-    const auto harmHint = ko (u8"HARMONICS — 더해지는 배음의 양. 100 % = 기본, 0 % = EQ만 (더블클릭 = 100 %)");
+    const auto harmHint = ko (u8"HARMONICS — 깎은 만큼 더해지는 배음의 양. 100 % = 기본, 0 % = 없음. TUBE 배음은 바꾸지 않음 (더블클릭 = 100 %)");
     const auto outHint = ko (u8"OUTPUT — 출력 레벨 (더블클릭 = 0 dB)");
     setHint (harmKnob, harmHint);
     setHint (harmValue, "HARMONICS" + typeHint);
     setHint (outputKnob, outHint);
     setHint (outputValue, "OUTPUT" + typeHint);
     setHint (lever, ko (u8"IN — 내리면 바이패스"));
+    setHint (tubeLever, ko (u8"TUBE — 진공관 기본 배음. 켜면 깎지 않아도 소리가 클수록 배음이 살짝 붙음. 1.1 이하에서 저장한 프로젝트는 꺼진 채 열림"));
     setHint (undoButton, ko (u8"방금 바꾼 것을 되돌립니다"));
     setHint (redoButton, ko (u8"되돌린 것을 다시 적용합니다"));
     setHint (gearButton, ko (u8"설정 — 테마(Sakura / Dark), 화면 배율"));
@@ -167,6 +169,7 @@ void MainView::layout()
     harmValue.setBounds (box (geo::kHarmX - geo::kSmallValueWidth * 0.5f, geo::kSmallValueTop, geo::kSmallValueWidth, geo::kSmallValueHeight));
     outputValue.setBounds (box (geo::kOutputX - geo::kSmallValueWidth * 0.5f, geo::kSmallValueTop, geo::kSmallValueWidth, geo::kSmallValueHeight));
     lever.setBounds (box (geo::kLeverX - 30.0f, geo::kLeverY - 26.0f, 84.0f, 52.0f));
+    tubeLever.setBounds (box (geo::kTubeLeverX - 30.0f, geo::kLeverY - 26.0f, 84.0f, 52.0f));
     undoButton.setBounds (geo::kWidth - 260, 26, 64, 32);
     redoButton.setBounds (geo::kWidth - 188, 26, 64, 32);
     gearButton.setBounds (geo::kWidth - 100, 26, 32, 32);
@@ -245,7 +248,7 @@ void MainView::settingsMenuChosen (int r)
 
 juce::String MainView::defaultHint()
 {
-    return ko (u8"컨트롤 위에 마우스를 올리면 설명이 여기에 나옵니다. 깎은 만큼 배음이 살짝 더해집니다");
+    return ko (u8"컨트롤 위에 마우스를 올리면 설명이 여기에 나옵니다. 깎은 만큼 배음이 살짝 더해집니다 (TUBE를 켜면 진공관 기본 배음도)");
 }
 
 juce::String MainView::hintFor (juce::Component* c) const
@@ -259,8 +262,9 @@ juce::String MainView::hintFor (juce::Component* c) const
     {
         if (x == &meter)
         {
-            // the meter's hint carries its reading: the added harmonics against the output (NeedleMeter::setLevels)
-            auto text = ko (u8"HARMONICS — 출력 대비 더해진 배음: ");
+            // the meter's hint carries its reading: the added harmonics (TUBE's included) against the output
+            // (NeedleMeter::setLevels)
+            auto text = ko (u8"HARMONICS — 출력 대비 더해진 배음 (TUBE 포함): ");
             if (! meter.hasReading())
                 return text + ko (u8"없음");
             const float db = meter.getRatioDb();

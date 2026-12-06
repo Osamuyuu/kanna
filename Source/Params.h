@@ -20,6 +20,8 @@ namespace pid
     inline const juce::String lowBoost  { "lowBoost" };
     inline const juce::String midBoost  { "midBoost" };
     inline const juce::String highBoost { "highBoost" };
+    // added in Kanna 1.2: the tube stage's own harmonics (on in a new instance, off in a session saved before 1.2)
+    inline const juce::String tube { "tube" };
 }
 
 constexpr int kNumBands = 3;

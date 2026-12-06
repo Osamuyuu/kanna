@@ -150,19 +150,27 @@ private:
     bool reading = false;
 };
 
-/** IN lever with its lamp: up = in circuit, down = bypassed. */
+/** A lever with its lamp, for an on / off parameter. IN: up = in circuit (Bypass off), down = bypassed. TUBE: up = on.
+    A click toggles it. The lamp is lit while the lever is up and, if a second parameter is given (TUBE: Bypass),
+    that parameter is off. */
 class LeverSwitch : public juce::Component
 {
 public:
-    LeverSwitch (juce::AudioProcessorValueTreeState&, const juce::String& paramID);
+    /** upWhenOn: up while the parameter is on (TUBE), else while it is off (IN, on the Bypass parameter). */
+    LeverSwitch (juce::AudioProcessorValueTreeState&, const juce::String& paramID, bool upWhenOn,
+                 const juce::String& lampOffWhenOnID = {});
     void paint (juce::Graphics&) override;
     void mouseUp (const juce::MouseEvent&) override;
-    bool isIn() const noexcept { return ! bypassed; }
+    bool isUp() const noexcept { return up; }
+    bool isIn() const noexcept { return up; }               // the IN lever: in circuit
+    bool isLampLit() const noexcept { return up && ! lampOff; }
     juce::Point<float> leverCentre() const { return { 30.0f, (float) getHeight() * 0.5f }; }
+    juce::Point<float> lampCentre() const { return leverCentre() + juce::Point<float> (36.0f, 0.0f); }
 
 private:
-    bool bypassed = false;
+    bool upWhenOn = false, up = true, lampOff = false;
     juce::ParameterAttachment attachment;
+    std::unique_ptr<juce::ParameterAttachment> lampAttachment;
 };
 
 /** Settings (gear) button: theme and UI scale. */

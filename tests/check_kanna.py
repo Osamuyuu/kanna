@@ -8,6 +8,10 @@ the analogue curves, with the harmonic amounts the design calls for, and with a 
 written here in Python (the same filters and waveshaper, made independently of the C++).
 The BOOST checks (M28-M31) compare each boost with the cut of the same amount (the boost is that cut turned upside
 down) and with the cut alone, and check that a boost makes no harmonics.
+M1-M31 measure the EQ and the harmonics of the cuts with TUBE off (every render sets it), as in Kanna 1.1. The TUBE
+checks (M32-M36) measure the tube stage's own harmonics against the design and against a Python model, what it must
+not do (change the tone's level, add DC, fold back, add latency, sound with nothing in), its switch, and that the
+harmonics of the cuts stay as they are with it on.
 """
 import math
 import os
@@ -40,6 +44,12 @@ CUT_SKEW = math.log(0.5) / math.log(4.0 / 12.0)      # the Cut knob's taper: 4 d
 BOOST_MAX = 6.0
 BOOST_SKEW = math.log(0.5) / math.log(2.0 / 6.0)    # the Boost knob's taper: 2 dB at the middle
 FIXTURE_100 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "state_1.0.0_vst3.bin")
+FIXTURE_110 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "state_1.1.0_vst3.bin")
+# TUBE (Source/KannaDsp.h): a sine whose peak reaches full scale = +22 dBu (-18 dBFS = +4 dBu)
+TUBE_H2_DB = -62.7          # 2nd harmonic of a 0 dBFS sine, 1 dB less per dB less
+TUBE_FLUX_HZ, TUBE_C3 = 10.0, 0.0953      # 3rd harmonic from the flux: 1 % at 20 Hz at -1 dBFS
+TUBE_MS_S, TUBE_IN_HZ, TUBE_OUT_HZ = 0.1, 2.0, 10.0
+TUBE_IN_LIMIT, TUBE_FLUX_LIMIT = 4.0, 1.0
 BAND_NAME = ("LOW", "MID", "HIGH")
 fails = 0
 
@@ -60,9 +70,10 @@ def pos_name(b, i):
 
 
 # ------------------------------------------------------------------ parameters as normalised values
-def params(low=None, mid=None, high=None, harm=100.0, output=0.0, bypass=False):
+def params(low=None, mid=None, high=None, harm=100.0, output=0.0, bypass=False, tube=False):
     """low / mid / high = (frequency index, cut in dB[, boost in dB]) or None for the default position at 0 dB
-    (a boost not given is left at its default, 0 dB)."""
+    (a boost not given is left at its default, 0 dB). TUBE is set every time: off unless asked for (it is on in a new
+    instance)."""
     out = []
     for name, band, n in (("Low", low, 3), ("Mid", mid, 3), ("High", high, 2)):
         if band is not None:
@@ -74,6 +85,7 @@ def params(low=None, mid=None, high=None, harm=100.0, output=0.0, bypass=False):
     for name, band in (("Low", low), ("Mid", mid), ("High", high)):
         if band is not None and len(band) > 2:
             out.append(f"{name} Boost Amount={boost_norm(band[2])}")
+    out.append(f"Tube=@{1 if tube else 0}")
     return out
 
 
@@ -305,6 +317,23 @@ def model(x, fs, low=None, mid=None, high=None, harm=1.0):
     return y + harm * hsum, hsum
 
 
+def tube_model(x, fs):
+    """What TUBE adds to a mono signal x (the EQ's output), written from the design: the DC block before the stage,
+    the transformer's flux and the 3rd harmonic of its cube (fundamental taken out), the amplifier's k u^2 at twice the
+    rate (resampled here with scipy's FIR filters, not the plug-in's half-band IIR filters), the DC block after it.
+    (The plug-in holds the flux within its limit inside the recursion; the signals here never reach it.)"""
+    x = np.asarray(x, dtype=np.float64)
+    r = math.exp(-2 * math.pi * TUBE_IN_HZ / fs)
+    u = np.clip(lfilter([1.0, -1.0], [1.0, -r], x), -TUBE_IN_LIMIT, TUBE_IN_LIMIT)
+    k2 = 2.0 * 10 ** (TUBE_H2_DB / 20)
+    h2 = resample_poly(k2 * resample_poly(u, 2, 1) ** 2, 1, 2) if fs < 88200 else k2 * u * u
+    a = math.exp(-2 * math.pi * TUBE_FLUX_HZ / fs)
+    phi = np.clip(lfilter([1 - a], [1.0, -a], u), -TUBE_FLUX_LIMIT, TUBE_FLUX_LIMIT)
+    d = phi * (phi * phi - 1.5 * onepole(phi * phi, TUBE_MS_S, fs))
+    h = h2 - TUBE_C3 * lfilter([1.0, -a], [1.0 - a], d)
+    return h - onepole(h, 1.0 / (2 * math.pi * TUBE_OUT_HZ), fs)
+
+
 # ====================================================================================================
 print(f"Kanna measurements: {os.path.basename(PLUGIN)} in {os.path.basename(HOST)}", flush=True)
 
@@ -319,7 +348,7 @@ def m1():
     def go():
         bad = [f"{fs} {name} {'double' if dbl else 'float'}" for fs, name, dbl, k in runs
                if not np.array_equal(inp(k), out(k)) or (dbl and result(k).get("double") != "1")]
-        check("M1 no cut (Harmonics 200 %): output = input bit for bit from the first sample, "
+        check("M1 no cut, TUBE off (Harmonics 200 %): output = input bit for bit from the first sample, "
               + ("float" if IS_AU else "float and double") + ", 44.1-192 kHz",
               not bad, ", ".join(bad) if bad else f"{len(runs)} renders")
         if IS_AU:
@@ -806,7 +835,9 @@ def m19_to_m27():
     state = render("m26", noise(fs, 0.2, 0.1), fs,
                    ["Low Freq=@1", "Low Cut Amount=@0.3", "Mid Freq=@0.5", "Mid Cut Amount=@0.71", "High Freq=@0", "High Cut Amount=@0.44",
                     "Harmonics=@0.37", "Output=@0.61", "Bypass=@1", "Low Boost Amount=@0.8", "Mid Boost Amount=@0.35",
-                    "High Boost Amount=@0.62"], ("--state",))
+                    "High Boost Amount=@0.62", "Tube=@0"], ("--state",))
+    # a new instance, nothing set: TUBE on
+    fresh = render("m26_new", noise(fs, 0.2, 0.1), fs, [])
     # a session saved with Kanna 1.0.0 (its VST3, through this host: tests/data, LOW 400 -3.3, MID 700 -7.7, HIGH 5k -11,
     # Harmonics 137 %, Output -4.5 dB), loaded into an instance whose boosts are up; and the same nine set by hand
     if not IS_AU:
@@ -814,7 +845,14 @@ def m19_to_m27():
         old_load = render("m26b_load", x26, fs, ["Low Boost Amount=@1", "Mid Boost Amount=@0.5", "High Boost Amount=@0.25"],
                           ("--load-state", FIXTURE_100))
         old_set = render("m26b_set", x26, fs, ["Low Freq=@1", "Low Cut Amount=3.3", "Mid Freq=@0.5", "Mid Cut Amount=7.7", "High Freq=@0",
-                                               "High Cut Amount=11", "Harmonics=137", "Output=-4.5", "Bypass=@0"])
+                                               "High Cut Amount=11", "Harmonics=137", "Output=-4.5", "Bypass=@0", "Tube=@0"])
+        # a session saved with Kanna 1.1.0 (its public Windows VST3, through this host: tests/data, LOW 250 -5.2 / +1.5, MID 1.2k
+        # -2.4 / +3.3, HIGH 10k -6.6 / +4.2, Harmonics 85 %, Output +2.5 dB), loaded into an instance with TUBE on and other
+        # boosts; and the same twelve set by hand with TUBE off
+        old110_load = render("m26c_load", x26, fs, ["Low Boost Amount=@0.1", "Mid Boost Amount=@0.9", "Tube=@1"], ("--load-state", FIXTURE_110))
+        old110_set = render("m26c_set", x26, fs, ["Low Freq=@0.5", "Low Cut Amount=5.2", "Mid Freq=@1", "Mid Cut Amount=2.4", "High Freq=@1",
+                                                  "High Cut Amount=6.6", "Harmonics=85", "Output=2.5", "Bypass=@0", "Low Boost Amount=1.5",
+                                                  "Mid Boost Amount=3.3", "High Boost Amount=4.2", "Tube=@0"])
     lr = np.stack([sine(fs, 700, 2.0, 0.25), np.zeros(2 * fs)], axis=1)
     k_lr = render("m27_lr", lr, fs, band_params(MID, 1, 6.0))
     two = np.stack([sine(fs, 700, 2.0, 0.25), sine(fs, 250, 2.0, 0.2)], axis=1)
@@ -839,25 +877,37 @@ def m19_to_m27():
         w = max(db(np.max(np.abs(out(k) - ref))) for n, k in blocks[1:])
         check("M23 host block sizes 1 / 17 / 4096 / random against 512: difference under -120 dBFS", w <= -120.0, f"{w:.1f} dBFS")
         r = result(state)
-        check("M26 state: saved and loaded into a new instance, all parameters come back (boosts included)",
-              r.get("statemism") == "0" and r.get("nparams") == "12", f"{r.get('nparams')} parameters, {r.get('statemism')} mismatches")
+        check("M26 state: saved and loaded into a new instance, all parameters come back (boosts and TUBE off included)",
+              r.get("statemism") == "0" and r.get("nparams") == "13", f"{r.get('nparams')} parameters, {r.get('statemism')} mismatches")
+        got_new = dict(zip(result(fresh).get("names", "").rstrip("|").split("|"), result(fresh).get("values", "").rstrip("|").split("|")))
+        want_new = dict(zip(("Low_Freq|Low_Cut_Amount|Mid_Freq|Mid_Cut_Amount|High_Freq|High_Cut_Amount|Harmonics|Output|Bypass|"
+                             "Low_Boost_Amount|Mid_Boost_Amount|High_Boost_Amount|Tube").split("|"),
+                            "60_Hz|0.0_dB|500_Hz|0.0_dB|10_kHz|0.0_dB|100_%|0.0_dB|Off|0.0_dB|0.0_dB|0.0_dB|On".split("|")))
+        check("M26 a new instance: TUBE on, every other parameter at its default", got_new == want_new,
+              "|".join(f"{k}={v}" for k, v in got_new.items()))
         old = "Low_Freq|Low_Cut_Amount|Mid_Freq|Mid_Cut_Amount|High_Freq|High_Cut_Amount|Harmonics|Output|Bypass".split("|")
         new = "Low_Boost_Amount|Mid_Boost_Amount|High_Boost_Amount".split("|")
         got = r.get("names", "").rstrip("|").split("|")
         if IS_AU:       # an Audio Unit lists its parameters by version hint (1.0's first), each group in an order of its own
-            check("M26 parameter names as the host sees them: the nine of 1.0 first, the three boosts last (Audio Unit: any order within each)",
-                  sorted(got[:9]) == sorted(old) and sorted(got[9:]) == sorted(new), "|".join(got))
+            check("M26 parameter names as the host sees them: the nine of 1.0 first, then the three boosts of 1.1, TUBE last "
+                  "(Audio Unit: any order within each group)",
+                  sorted(got[:9]) == sorted(old) and sorted(got[9:12]) == sorted(new) and got[12:] == ["Tube"], "|".join(got))
         else:
-            check("M26 parameter names as the host sees them, in the order they were declared: the nine of 1.0, then the three boosts",
-                  got == old + new, "|".join(got))
+            check("M26 parameter names as the host sees them, in the order they were declared: the nine of 1.0, the three boosts, TUBE",
+                  got == old + new + ["Tube"], "|".join(got))
         if IS_AU:
-            print("[skip] M26b a session saved by Kanna 1.0.0 (the saved state in tests/data is the VST3's)", flush=True)
+            print("[skip] M26b / M26c sessions saved by Kanna 1.0.0 and 1.1.0 (the saved states in tests/data are the VST3's)", flush=True)
         else:
             v = result(old_load).get("values", "").rstrip("|").split("|")
-            want_v = "400_Hz|-3.3_dB|700_Hz|-7.7_dB|5_kHz|-11.0_dB|137_%|-4.5_dB|Off|0.0_dB|0.0_dB|0.0_dB".split("|")
-            check("M26b a session saved by Kanna 1.0.0, loaded into an instance whose boosts were up: the nine as saved, every boost 0 dB",
+            want_v = "400_Hz|-3.3_dB|700_Hz|-7.7_dB|5_kHz|-11.0_dB|137_%|-4.5_dB|Off|0.0_dB|0.0_dB|0.0_dB|Off".split("|")
+            check("M26b a session saved by Kanna 1.0.0, loaded into an instance whose boosts were up and TUBE on: the nine as saved, "
+                  "every boost 0 dB, TUBE off", v == want_v, "|".join(v))
+            check("M26b ... and it renders bit for bit as the same nine set by hand with TUBE off", np.array_equal(out(old_load), out(old_set)))
+            v = result(old110_load).get("values", "").rstrip("|").split("|")
+            want_v = "250_Hz|-5.2_dB|1.2_kHz|-2.4_dB|10_kHz|-6.6_dB|85_%|+2.5_dB|Off|+1.5_dB|+3.3_dB|+4.2_dB|Off".split("|")
+            check("M26c a session saved by Kanna 1.1.0, loaded into an instance with TUBE on and other boosts: the twelve as saved, TUBE off",
                   v == want_v, "|".join(v))
-            check("M26b ... and it renders bit for bit as the same nine set by hand", np.array_equal(out(old_load), out(old_set)))
+            check("M26c ... and it renders bit for bit as the same twelve set by hand with TUBE off", np.array_equal(out(old110_load), out(old110_set)))
         # no presets: the one program a host can list (an Audio Unit as a factory preset; JUCE's Audio Unit wrapper
         # would name an empty one "Untitled") is called None
         check("M26 presets the plug-in reports to the host: one, named None" + (" (Audio Unit factory presets)" if IS_AU else " (VST3 program list)"),
@@ -1105,7 +1155,259 @@ def m31():
     analyses.append(go)
 
 
-for t in (m1, m2_to_m5, m6_m10, m_model, m8, m8b, m9_m15, m11, m12, m13_m14, m17_m18_m20_m21, m19_to_m27, m24_m25, m28, m29, m30, m31):
+# ---------------------------------------------------------------- M32 TUBE: its harmonics against level and frequency, the tone's level
+TUBE_LEVELS = (-30, -18, -6, 0)
+TUBE_FREQS = (20, 50, 100, 1000, 5000)
+
+
+def m32():
+    runs = []
+    for fs in RATES:
+        for f in TUBE_FREQS:
+            for L in TUBE_LEVELS + ((-1,) if f == 20 else ()):
+                x = sine(fs, f, 3.0, 10 ** (L / 20))
+                runs.append((fs, f, L, render(f"m32_{fs}_{f}_{-L}_on", x, fs, params(tube=True)),
+                             render(f"m32_{fs}_{f}_{-L}_off", x, fs, params())))
+
+    def go():
+        lv, worst_model, worst_line, worst_fund, other = {}, (0.0, ""), (0.0, ""), (0.0, ""), (-300.0, "")
+        for fs, f, L, kon, koff in runs:
+            a = 10 ** (L / 20)
+            x = inp(kon)[:, 0].astype(np.float64)
+            y, y0 = out(kon)[:, 0], out(koff)[:, 0]
+            ref = x + tube_model(x, fs)
+            h = [db(amp_at(y, fs, f * n) / a) for n in (2, 3)]
+            hm = [db(amp_at(ref, fs, f * n) / a) for n in (2, 3)]
+            lv[(fs, f, L)] = h
+            for n in (0, 1):
+                if hm[n] > -120.0 and abs(h[n] - hm[n]) > worst_model[0]:
+                    worst_model = (abs(h[n] - hm[n]), f"{f} Hz {L} dBFS H{n + 2} at {fs} Hz: {h[n]:.2f}, model {hm[n]:.2f}")
+            e = abs(h[0] - (L + TUBE_H2_DB))
+            if e > worst_line[0]:
+                worst_line = (e, f"{f} Hz {L} dBFS at {fs} Hz: {h[0]:.2f}, the line {L + TUBE_H2_DB:.1f}")
+            e = abs(db(amp_at(y, fs, f) / amp_at(y0, fs, f)))
+            if e > worst_fund[0]:
+                worst_fund = (e, f"{f} Hz {L} dBFS at {fs} Hz")
+            if L >= -18:
+                sp = spectrum(y, fs)
+                for k in (0, f, 2 * f, 3 * f):
+                    sp[max(0, k - 1):k + 2] = 0.0
+                e = db(np.max(sp) / a)
+                if e > other[0]:
+                    other = (e, f"{f} Hz {L} dBFS at {fs} Hz")
+        print("   TUBE, nothing cut, relative to the tone (48 kHz):  tone | " + " | ".join(f"{L:4d} dBFS: H2 H3" for L in TUBE_LEVELS))
+        for f in TUBE_FREQS:
+            print(f"     {f:5d} Hz | " + " | ".join(" ".join(f"{v:7.1f}" for v in lv[(48000, f, L)]) for L in TUBE_LEVELS))
+        check("M32 TUBE, nothing cut (20 / 50 / 100 / 1k / 5k Hz, -30 / -18 / -6 / 0 dBFS, 3 rates): 2nd and 3rd harmonic within "
+              "0.3 dB of the model (where the model is above -120 dB)", worst_model[0] <= 0.3, f"worst {worst_model[0]:.2f} dB: {worst_model[1]}")
+        check(f"M32 ... the 2nd harmonic on the design's line (level {TUBE_H2_DB:+.1f} dB) within 0.5 dB", worst_line[0] <= 0.5,
+              f"worst {worst_line[0]:.2f} dB: {worst_line[1]}")
+        steps2 = [lv[(fs, f, -6)][0] - lv[(fs, f, -18)][0] for fs in RATES for f in TUBE_FREQS]
+        steps3 = [lv[(fs, f, -6)][1] - lv[(fs, f, -18)][1] for fs in RATES for f in (20, 50, 100)]
+        check("M32 ... from -18 to -6 dBFS the 2nd harmonic grows 12 dB (within 0.2 dB) and the 3rd (20 / 50 / 100 Hz) 24 dB "
+              "(within 0.5 dB)", all(abs(v - 12.0) <= 0.2 for v in steps2) and all(abs(v - 24.0) <= 0.5 for v in steps3),
+              "2nd " + " / ".join(f"{v:.2f}" for v in steps2[:5]) + " ..., 3rd " + " / ".join(f"{v:.2f}" for v in steps3[:3]) + " ...")
+        octave = [lv[(fs, 50, -6)][1] - lv[(fs, 100, -6)][1] for fs in RATES]
+        check("M32 ... the 3rd harmonic grows towards low frequencies: 50 Hz against 100 Hz (-6 dBFS) between 11 and 13 dB, "
+              "and at 1 kHz it stays at least 100 dB under a 0 dBFS tone",
+              all(11.0 <= v <= 13.0 for v in octave) and all(lv[(fs, 1000, 0)][1] <= -100.0 for fs in RATES),
+              " / ".join(f"{v:.2f}" for v in octave) + " dB; 1 kHz 0 dBFS " + " / ".join(f"{lv[(fs, 1000, 0)][1]:.1f}" for fs in RATES))
+        anchor = [lv[(fs, 20, -1)][1] for fs in RATES]
+        check("M32 ... the 3rd harmonic at 20 Hz, -1 dBFS (+21 dBu): 1 % (-40 dB) within 0.3 dB", all(abs(v + 40.0) <= 0.3 for v in anchor),
+              " / ".join(f"{v:.2f}" for v in anchor) + " dB")
+        check("M32 ... the tone's own level changes by at most 0.01 dB (TUBE on against off)", worst_fund[0] <= 0.01,
+              f"worst {worst_fund[0]:.5f} dB: {worst_fund[1]}")
+        check("M32 ... nothing else (4th and higher, anything not harmonic) above -100 dB against the tone (-18 dBFS and up)",
+              other[0] <= -100.0, f"strongest {other[0]:.1f} dB: {other[1]}")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M33 TUBE: no DC, no change of level with DC in, silence, extremes
+def m33():
+    fs = 48000
+    x = sine(fs, 100, 3.0, 10 ** (-12 / 20)) + 0.5
+    dc = (render("m33_dc_on", x, fs, params(tube=True)), render("m33_dc_off", x, fs, params()))
+    burst = np.concatenate([sine(fs, 60, 1.0, 0.5), np.zeros(fs)])
+    bursts = (render("m33_burst_on", burst, fs, band_params(LOW, 0, 12.0, tube=True)), render("m33_burst_off", burst, fs, band_params(LOW, 0, 12.0)))
+    deep = params(low=(0, 12.0), mid=(2, 12.0), high=(0, 12.0), harm=200.0, tube=True)
+    runs = {}
+    for r in RATES:
+        rng = np.random.default_rng(21)
+        full = rng.uniform(-1.0, 1.0, r)
+        bad = noise(r, 2.0, 0.1, seed=22).astype(np.float32)
+        bad[r // 2] = np.nan
+        bad[r // 2 + 7] = np.inf
+        bad[r // 2 + 9] = -np.inf
+        bad[r // 2 + 30] = 1.0e30
+        runs[r] = dict(silence=render(f"m33_{r}_silence", np.zeros(r), r, deep),
+                       quiet=render(f"m33_{r}_silence_nocut", np.zeros(r), r, params(tube=True)),
+                       loud=render(f"m33_{r}_loud", np.concatenate([full, np.zeros(r)]), r, deep),
+                       dc=render(f"m33_{r}_dc", np.full(2 * r, 0.5), r, deep),
+                       bad=render(f"m33_{r}_nan", bad, r, deep))
+
+    def go():
+        a = 10 ** (-12 / 20)
+        y1, y0 = (out(k)[2 * fs:, 0].astype(np.float64) for k in dc)
+        mean = db(abs(np.mean(y1 - y0)))
+        fund = db(amp_at(y1 - y0, fs, 100) / a)
+        h2 = db(amp_at(y1, fs, 200) / a)
+        check("M33 TUBE with a DC offset in (0.5 + a 100 Hz tone at -12 dBFS): it adds no DC (mean of what it adds under -90 dBFS), "
+              "nothing at the tone's own frequency (at least 100 dB under it: no DC times signal), and its 2nd harmonic is on the line "
+              "within 0.5 dB", mean <= -90.0 and fund <= -100.0 and abs(h2 - (-12 + TUBE_H2_DB)) <= 0.5,
+              f"mean {mean:.1f} dBFS, at the tone {fund:.1f} dB, 2nd {h2:.2f} dB")
+        h = out(bursts[0])[:, 0].astype(np.float64) - out(bursts[1])[:, 0]
+        w = max(db(abs(np.mean(h))), db(abs(np.mean(h[:fs]))), db(abs(np.mean(h[fs:]))))
+        check("M33 TUBE, a 60 Hz burst (LOW 60 at 12 dB): the mean of what it adds, during and after the burst and over all, under -90 dBFS",
+              w <= -90.0, f"{w:.1f} dBFS")
+        finite = all(result(k).get("nonfinite") == "0" for r in runs.values() for k in r.values())
+        check("M33 TUBE on: silence, full-scale noise, DC, and input with NaN / infinity / 1e30 in it: every output sample is finite", finite)
+        w = max(db(np.max(np.abs(out(r[k])))) for r in runs.values() for k in ("silence", "quiet"))
+        check("M33 TUBE on (nothing cut, and every band at 12 dB): silence in = silence out", w <= -300.0, f"{w:.1f} dBFS")
+        w = max(db(np.max(np.abs(out(r["loud"])[int(1.3 * fs):]))) for fs, r in runs.items())
+        check("M33 TUBE on, after full-scale noise: 300 ms into silence the output is under -140 dBFS", w <= -140.0, f"{w:.1f} dBFS")
+        w = max(db(np.max(np.abs(out(r["bad"])[int(1.5 * fs):]))) for fs, r in runs.items())
+        check("M33 TUBE on, after the NaN / infinity samples the plug-in carries on (output back at signal level)", -30.0 < w < 0.0, f"peak {w:.1f} dBFS")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M34 TUBE: aliasing (the criteria of M12)
+def m34():
+    fs = 44100
+    a12, a6 = 10 ** (-12 / 20), 10 ** (-6 / 20)
+    runs = [(f1, f2, "HIGH 10k at 12 dB, -12 dBFS each", render(f"m34_{f1}_{f2}", sine(fs, f1, 2.5, a12) + sine(fs, f2, 2.5, a12), fs,
+                                                                  band_params(HIGH, 1, 12.0, tube=True)))
+            for f1, f2 in ((5000, 12000), (11500, 12000))]
+    runs += [(f1, f2, "nothing cut, -6 dBFS each", render(f"m34_hot_{f1}_{f2}", sine(fs, f1, 2.5, a6) + sine(fs, f2, 2.5, a6), fs, params(tube=True)))
+             for f1, f2 in ((13000, 15000), (11500, 12500), (9000, 16000))]
+
+    def go():
+        low, top = (-300.0, ""), (-300.0, "")
+        for f1, f2, what, k in runs:
+            sp = spectrum(out(k)[:, 0], fs)
+            legit = {abs(m * f1 + n * f2) for m in range(-3, 4) for n in range(-3, 4) if abs(m) + abs(n) <= 3}
+            for f in legit:
+                if f <= fs // 2:
+                    sp[max(0, f - 1):f + 2] = 0.0
+            lo, hi = db(np.max(sp[:19000])), db(np.max(sp[19000:]))
+            if lo > low[0]:
+                low = (lo, f"{f1} + {f2} Hz, {what}")
+            if hi > top[0]:
+                top = (hi, f"{f1} + {f2} Hz, {what}")
+        check("M34 TUBE on, aliasing at 44.1 kHz (the M12 signals, and 13 + 15 k, 11.5 + 12.5 k, 9 + 16 k at -6 dBFS each with nothing cut): "
+              "nothing folded back below 19 kHz above -90 dBFS", low[0] <= -90.0, f"strongest {low[0]:.1f} dBFS: {low[1]}")
+        check("M34 ... and between 19 and 22.05 kHz nothing above -70 dBFS", top[0] <= -70.0, f"strongest {top[0]:.1f} dBFS: {top[1]}")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M35 TUBE: latency, the switch, Bypass, HARMONICS, the cuts' harmonics
+def m35():
+    cuts = dict(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0))
+    lat = [render(f"m35_lat_{fs}", np.concatenate([np.zeros(1000), [0.5], np.zeros(3000)]), fs, params(tube=True, **cuts)) for fs in RATES]
+    # (Harmonics 0 %: the cuts' harmonics are not what is measured. The reference "never" gets a change at the same
+    # moment that changes nothing, so that the host splits its blocks at the same place: the harmonics of the cuts are
+    # not bit for bit the same across different block boundaries, see M23.)
+    sw = []
+    for fs in RATES:
+        x = sine(fs, 300, 2.0, 10 ** (-12 / 20))
+        sw.append((fs, render(f"m35_off_{fs}", x, fs, params(tube=True, harm=0.0, **cuts), ("--change", 1.0, "Tube=@0")),
+                   render(f"m35_on_{fs}", x, fs, params(harm=0.0, **cuts), ("--change", 1.0, "Tube=@1")),
+                   render(f"m35_never_{fs}", x, fs, params(harm=0.0, **cuts), ("--change", 1.0, "Tube=@0"))))
+    byp = [(fs, render(f"m35_byp_{fs}", sine(fs, 300, 2.0, 0.25), fs, params(tube=True, **cuts), ("--change", 1.0, "Bypass=@1"))) for fs in RATES]
+    host_byp = [(fs, render(f"m35_hbyp_{fs}", sine(fs, 300, 2.0, 0.25), fs, params(tube=True, **cuts), ("--host-bypass", 1.0))) for fs in RATES]
+    f48 = 48000
+    x = sine(f48, 300, 2.0, 0.25)
+    harm = [render(f"m35_harm_{int(h)}", x, f48, params(tube=True, harm=h)) for h in (0.0, 200.0)]
+    a = 10 ** (-12 / 20)
+    t = sine(f48, 700, 2.5, a)
+    mix = {(tb, h): render(f"m35_mid_{tb}_{int(h)}", t, f48, band_params(MID, 1, 6.0, harm=h, tube=tb)) for tb in (False, True) for h in (0.0, 100.0)}
+
+    def go():
+        ok = all(result(k).get("latency") == "0" and int(np.argmax(np.abs(out(k)[:, 0]))) == 1000
+                 and float(np.max(np.abs(out(k)[:1000, 0]))) == 0.0 for k in lat)
+        check("M35 TUBE on (three bands at 6 dB): latency reported 0 samples, an impulse comes out at the sample it went in, nothing before it", ok,
+              "reported " + "/".join(result(k).get("latency", "?") for k in lat))
+        after_off = before_on = True
+        click, ramp = -300.0, []
+        for fs, k_off, k_on, k_never in sw:
+            y_off, y_on, y_never = out(k_off)[:, 0], out(k_on)[:, 0], out(k_never)[:, 0]
+            t1 = fs          # the switch
+            after_off = after_off and np.array_equal(y_off[t1 + int(0.03 * fs):], y_never[t1 + int(0.03 * fs):]) \
+                and not np.array_equal(y_off[:t1], y_never[:t1])
+            before_on = before_on and np.array_equal(y_on[:t1], y_never[:t1])
+            click = max(click, db(rms(above(y_on, fs, 3000)[int(0.5 * fs):]) / rms(y_on)),
+                        db(rms(above(y_off, fs, 3000)[int(0.5 * fs):]) / rms(y_off)))
+            d = np.abs(y_on.astype(np.float64) - y_never)
+            ramp.append(float(np.max(d[t1:t1 + int(0.002 * fs)])) / max(float(np.max(d[t1 + int(0.03 * fs):t1 + int(0.06 * fs)])), 1e-30))
+        check("M35 TUBE switched off while audio runs (three bands at 6 dB, Harmonics 0 %): 30 ms later the output is bit for bit "
+              "that of TUBE off throughout", after_off)
+        check("M35 TUBE switched on: up to the switch the output is bit for bit that of TUBE off throughout", before_on)
+        check("M35 ... it fades in: in the first 2 ms it adds under a fifth of what it adds from 30 ms on", all(v < 0.2 for v in ramp),
+              " / ".join(f"{v:.3f}" for v in ramp))
+        check("M35 ... and neither switch clicks (300 Hz tone: energy above 3 kHz under -90 dB)", click <= -90.0, f"{click:.1f} dB")
+        for name, runs_ in (("M35 Bypass (the parameter)", byp), ("M35 the host's own bypass (processBlockBypassed)", host_byp)):
+            same, click = True, -300.0
+            for fs, k in runs_:
+                xx, y = inp(k)[:, 0], out(k)[:, 0]
+                same = same and np.array_equal(xx[int(1.05 * fs):], y[int(1.05 * fs):]) and not np.array_equal(xx[:fs], y[:fs])
+                click = max(click, db(rms(above(y, fs, 3000)[int(0.5 * fs):]) / rms(y)))
+            check(f"{name} with TUBE on: 50 ms after switching it on the output is the input bit for bit, no click "
+                  f"(energy above 3 kHz under -80 dB)", same and click <= -80.0, f"{click:.1f} dB")
+        check("M35 TUBE on, nothing cut: HARMONICS 0 % and 200 % render bit for bit the same (HARMONICS does not change TUBE)",
+              np.array_equal(out(harm[0]), out(harm[1])))
+        y = {k: out(v)[:, 0].astype(np.float64) for k, v in mix.items()}
+        cut_on, cut_off = y[(True, 100.0)] - y[(True, 0.0)], y[(False, 100.0)] - y[(False, 0.0)]
+        w = db(np.max(np.abs(cut_on - cut_off)) / a)
+        check("M35 MID 700 at 6 dB with TUBE on: the harmonics of the cut are those of TUBE off (difference at least 120 dB under the tone)",
+              w <= -120.0, f"{w:.1f} dB")
+        tube_part = y[(True, 0.0)] - y[(False, 0.0)]
+        eq, _ = model(inp(mix[(False, 0.0)])[:, 0], f48, mid=(1, 6.0), harm=0.0)
+        ref = tube_model(eq, f48)
+        lv = [(db(amp_at(tube_part, f48, 700 * n) / a), db(amp_at(ref, f48, 700 * n) / a)) for n in (2, 3)]
+        e = max(abs(g - m) for g, m in lv if m > -120.0)
+        check("M35 ... and TUBE's harmonics are those of the EQ's output (2nd, and 3rd where the model has it above -120 dB, within "
+              "0.3 dB of the model)", e <= 0.3, f"{e:.3f} dB; " + ", ".join(f"H{n + 2} {g:.1f} / model {m:.1f}" for n, (g, m) in enumerate(lv)))
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M36 TUBE: 32 / 64 bit, block sizes, stereo
+def m36():
+    fs = 48000
+    cut_all = dict(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0), tube=True)
+    prec = []
+    for r in RATES:
+        x = noise(r, 2.0, 0.1, seed=11)
+        if not IS_AU:
+            prec.append((r, render(f"m36p_{r}_f", x, r, params(**cut_all)), render(f"m36p_{r}_d", x, r, params(**cut_all), ("--double",))))
+    x = noise(fs, 2.0, 0.1, seed=12)
+    blocks = [(n, render(f"m36b_{n}", x, fs, params(**cut_all), ("--block", n))) for n in (512, 1, 17, 4096)]
+    blocks.append(("random 1-512", render("m36b_random", x, fs, params(**cut_all), ("--block", 512, "--random"))))
+    two = np.stack([sine(fs, 700, 2.0, 0.25), sine(fs, 250, 2.0, 0.2)], axis=1)
+    par = params(tube=True)
+    k_two, k_l, k_r = render("m36s_two", two, fs, par), render("m36s_l", two[:, 0], fs, par), render("m36s_r", two[:, 1], fs, par)
+    k_lr = render("m36s_lr", np.stack([sine(fs, 100, 2.0, 0.5), np.zeros(2 * fs)], axis=1), fs, par)
+    k_st, k_mono = render("m36s_same", np.stack([x, x], axis=1), fs, params(**cut_all)), render("m36s_mono", x, fs, params(**cut_all))
+
+    def go():
+        if IS_AU:
+            print("[skip] M36 32-bit against 64-bit processing with TUBE (not offered through the Audio Unit host interface)", flush=True)
+        else:
+            w = max(db(np.max(np.abs(out(a).astype(np.float64) - out(b)))) for r, a, b in prec)
+            ok = all(result(b).get("double") == "1" for r, a, b in prec)
+            check("M36 TUBE on (three bands at 6 dB): 32-bit and 64-bit processing give the same output (under -120 dBFS)", w <= -120.0 and ok, f"{w:.1f} dBFS")
+        ref = out(blocks[0][1]).astype(np.float64)
+        w = max(db(np.max(np.abs(out(k) - ref))) for n, k in blocks[1:])
+        check("M36 TUBE on: host block sizes 1 / 17 / 4096 / random against 512, difference under -120 dBFS", w <= -120.0, f"{w:.1f} dBFS")
+        w = max(db(np.max(np.abs(out(k_two)[:, 0] - out(k_l)[:, 0]))), db(np.max(np.abs(out(k_two)[:, 1] - out(k_r)[:, 0]))))
+        check("M36 TUBE on: different signals left and right = each processed alone (each channel its own tube stage)", w <= -120.0, f"{w:.1f} dBFS")
+        silent = db(np.max(np.abs(out(k_lr)[:, 1])))
+        check("M36 TUBE on, a tone on the left only: the right output stays silent", silent <= -300.0, f"{silent:.1f} dBFS")
+        w = max(db(np.max(np.abs(out(k_st)[:, c] - out(k_mono)[:, 0]))) for c in (0, 1))
+        check("M36 TUBE on: mono bus = one channel of the same signal in stereo", w <= -120.0, f"{w:.1f} dBFS")
+    analyses.append(go)
+
+
+for t in (m1, m2_to_m5, m6_m10, m_model, m8, m8b, m9_m15, m11, m12, m13_m14, m17_m18_m20_m21, m19_to_m27, m24_m25, m28, m29, m30, m31,
+          m32, m33, m34, m35, m36):
     t()
 print(f"rendering {len(jobs)} signals ...", flush=True)
 if run_batch():
@@ -1113,25 +1415,18 @@ if run_batch():
         go()
 
     # ---------------------------------------------------------------- M16 speed (on its own: nothing else running in the host)
+    # A shared build machine can be busy for a while: each setting is measured three times and judged by the best
+    # (as K10 in Kohaku's measurements), and all three are printed.
     fs = 48000
     x = np.stack([noise(fs, 20.0, 0.1, seed=31), noise(fs, 20.0, 0.1, seed=32)], axis=1).astype(np.float32)
     sf.write(os.path.join(WORK, "m16_in.wav"), x, fs, subtype="FLOAT")
-    best = 0.0
-    for attempt in range(3):          # a busy machine: take the best of three
-        r = run_single([os.path.join(WORK, "m16_in.wav"), os.path.join(WORK, "m16_out.wav"),
-                        *params(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0)), "--block", "512"])
-        best = max(best, float(r.get("xrt", 0.0)))
-        if best >= 50.0:
-            break
-    check("M16 speed: stereo 48 kHz, three bands at 6 dB, block 512: at least 50x real time", best >= 50.0, f"{best:.0f}x")
-    best = 0.0
-    for attempt in range(3):
-        r = run_single([os.path.join(WORK, "m16_in.wav"), os.path.join(WORK, "m16b_out.wav"),
-                        *params(low=(1, 6.0, 3.0), mid=(1, 6.0, 3.0), high=(1, 6.0, 3.0)), "--block", "512"])
-        best = max(best, float(r.get("xrt", 0.0)))
-        if best >= 50.0:
-            break
-    check("M16 speed with BOOST: the same, every band also boosted 3 dB: at least 50x real time", best >= 50.0, f"{best:.0f}x")
+    for what, par in (("three bands at 6 dB, TUBE on (a new instance's setting)", params(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0), tube=True)),
+                      ("three bands at 6 dB, TUBE off", params(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0))),
+                      ("with BOOST: every band also boosted 3 dB, TUBE on", params(low=(1, 6.0, 3.0), mid=(1, 6.0, 3.0), high=(1, 6.0, 3.0), tube=True))):
+        xrts = [float(run_single([os.path.join(WORK, "m16_in.wav"), os.path.join(WORK, f"m16_out_{k}.wav"), *par, "--block", "512"]).get("xrt", 0.0))
+                for k in range(3)]
+        check(f"M16 speed: stereo 48 kHz, block 512, {what}: the best of three at least 50x real time", max(xrts) >= 50.0,
+              " / ".join(f"{v:.0f}" for v in xrts) + "x")
 
     r = run_single([os.path.join(WORK, "m16_in.wav"), os.path.join(WORK, "m16_out.wav"), "--editor"])
     check("the plug-in's own editor opens in a host window, runs with audio and closes", "latency" in r)

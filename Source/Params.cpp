@@ -76,8 +76,8 @@ namespace
             .withValueFromStringFunction ([] (const juce::String& s) { return numberIn (s); });
     }
 
-    // version hint 1 = the parameters of Kanna 1.0, 2 = those added in 1.1 (later additions get 3, 4 ...): an Audio
-    // Unit lists its parameters by version hint, so the earlier ones keep their places
+    // version hint 1 = the parameters of Kanna 1.0, 2 = those added in 1.1, 3 = the one added in 1.2: an Audio Unit
+    // lists its parameters by version hint, so the earlier ones keep their places
     juce::ParameterID id (const juce::String& s, int versionHint = 1) { return { s, versionHint }; }
 }
 
@@ -112,6 +112,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     l.add (std::make_unique<Float> (id (pid::lowBoost, 2), "Low Boost Amount", boostRange(), 0.0f, boostAttr()));
     l.add (std::make_unique<Float> (id (pid::midBoost, 2), "Mid Boost Amount", boostRange(), 0.0f, boostAttr()));
     l.add (std::make_unique<Float> (id (pid::highBoost, 2), "High Boost Amount", boostRange(), 0.0f, boostAttr()));
+    // Kanna 1.2: after everything of 1.1. On in a new instance; a session saved before 1.2 has no value for it and
+    // opens with it off (KannaAudioProcessor::setStateInformation), so it sounds as it did
+    l.add (std::make_unique<juce::AudioParameterBool> (id (pid::tube, 3), "Tube", true));
     return l;
 }
 

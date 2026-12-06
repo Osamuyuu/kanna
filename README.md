@@ -8,8 +8,10 @@ three-band EQ built around cutting. Each band takes what it removed and turns it
 harmonic that is added back after the EQ, so a cut thins the sound less than the same curve alone.
 No cut, no harmonics; the deeper the cut, the more of them (HIGH within a limit set by the octave below
 its corner, see *Things to know*). Since 1.1 every band also has a BOOST of up to 6 dB at the same
-frequency: the exact mirror of a cut of the same amount, and it makes no harmonics. The harmonics and the
-panel take after vintage passive tube program equalizers; Kanna is not a copy of any of them.
+frequency: the exact mirror of a cut of the same amount, and it makes no harmonics. Since 1.2 a TUBE lever adds
+what the tube make-up amplifier and the output transformer of such an equalizer add whatever the EQ does: a
+little 2nd harmonic that grows with the level, and a 3rd that grows towards the lowest notes. The harmonics and
+the panel take after vintage passive tube program equalizers; Kanna is not a copy of any of them.
 
 - Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
 - Built with [JUCE](https://juce.com) 9 · no latency · mono and stereo · 32- and 64-bit processing
@@ -50,10 +52,11 @@ remove the folder. `tests/check_install_bat.py` runs both on copies that install
 | HIGH | 5 kHz / 10 kHz (shelf), cut 0–12 dB, boost 0–6 dB |
 | CUT knobs | 0 dB at 7 o'clock, 4 dB at 12 o'clock, 12 dB fully clockwise; the scale is engraved in dB |
 | BOOST knobs | 0 dB at 7 o'clock, 2 dB at 12 o'clock, 6 dB fully clockwise (the CUT knob's taper over half the range: each boost sits where twice that cut does); the band's own frequency selector and curve; no harmonics |
-| HARMONICS | amount of the added harmonics, 0–200 % (100 % = as designed, 0 % = the EQ alone) |
+| HARMONICS | amount of the harmonics made from the cuts, 0–200 % (100 % = as designed, 0 % = none); it does not change TUBE's |
 | OUTPUT | −12 … +12 dB (there is no automatic make-up gain) |
+| TUBE | lever up = the tube stage's own harmonics, made from the EQ's output whatever is cut (see *How it works*); on in a new instance, off in a session saved with 1.0 or 1.1; its lamp is lit while it adds them (not while bypassed) |
 | IN | lever down = bypass (the host's bypass) |
-| Meter, lamps | needle: added harmonics relative to the output (−60 … −20 dB, 0.1 … 10 %); a lamp per band glows with the harmonics that band adds |
+| Meter, lamps | needle: added harmonics, TUBE's included, relative to the output (−60 … −20 dB, 0.1 … 10 %); a lamp per band glows with the harmonics that band's cut adds |
 | Undo / Redo | every click, typed value and run of wheel steps is one step, undoable the moment it ends |
 | Presets | none; the one program the plug-in reports to the host is named None |
 | Hint bar | a line of help (Korean) for whatever the mouse is over |
@@ -89,8 +92,46 @@ counts, however quick), drag, or wheel (one position per notch, or per swipe on 
    of the removed part. Two high-passes after the shaper remove DC and difference tones. It runs at
    twice the sample rate below 88.2 kHz.
 5. The harmonics are added after the EQ (they are not cut or boosted again), times HARMONICS, then OUTPUT.
+6. **TUBE** (on in a new instance): the make-up amplifier and the output transformer that follow the passive
+   network in an equalizer of that kind, as harmonics of the EQ's output added next to those of the cuts (before
+   OUTPUT; HARMONICS does not change them). Levels as in Kohaku: a sine whose peak reaches full scale is +22 dBu,
+   so −18 dBFS = +4 dBu = 0 VU.
+   - **Amplifier: 2nd harmonic = the sine's peak level in dBFS − 62.7 dB**, 1 dB more for every dB of level,
+     the same at every frequency (the DC blocks take 0.35 dB off it at 20 Hz). This is a straight line through a
+     published Audio Precision measurement of a current-production unit of that kind (Sound On Sound, February
+     2019: the 2nd harmonic against generator level, −10 to +20 dBu; no frequency is given with it). Read off the
+     plot: 0.006 % at +4 dBu, 0.0175 % at +10 dBu, 0.054 % at +19 dBu; from +8 dBu up it rises 1 dB per dB, and the
+     line is fitted there (at +4 dBu it gives 0.009 %, the plot 0.006 %). The same review found the other harmonics
+     not changing with level. The original's operating instructions give an average input level of −15 to +8 dBm
+     and a maximum peak output of +21 dBm, which is −1 dBFS on this scale.
+   - **Output transformer: 3rd harmonic from the flux — an estimate**, no measurement of that unit's transformer
+     was found. A transformer's distortion goes with the flux, that is with level ÷ frequency, is mostly 3rd
+     harmonic and grows at low frequencies (described for example at sound-au.com/articles/audio-xfmrs.htm).
+     Kanna takes the flux as the signal integrated above 10 Hz, cubes it with its fundamental taken out and turns
+     it back into a signal: 2 dB more per dB of level and about 12 dB more per octave down. How much is a choice:
+     1 % at 20 Hz at −1 dBFS (+21 dBu, the maximum peak output above). At 1 kHz it then stays more than 100 dB
+     under a 0 dBFS tone, which agrees with the review's other harmonics not changing with level.
+   - Nothing linear is added (the tone itself changes by at most 0.0013 dB, measured): the 2nd-order term has no
+     linear part, the 3rd-order term's fundamental is taken out as in the waveshaper of the cuts, and there is a
+     DC block before (2 Hz) and after (10 Hz) the stage. The 2nd harmonic is made at twice the sample rate below
+     88.2 kHz, through half-band filters of the design JUCE's oversampling uses (55 dB of stopband: it is at least
+     62.7 dB under the signal); the flux is low-passed, so its 3rd harmonic is made at the host rate. Each channel
+     has its own stage. Switching TUBE fades it in or out over 20 ms; switched off, it stops running and from then
+     on the output is bit for bit that of TUBE off.
 
-Harmonics of a tone at the band's centre, relative to the tone going in (HARMONICS at 100 %):
+TUBE alone (nothing cut), relative to the tone going in, measured at 48 kHz (M32):
+
+| tone | −30 dBFS: 2nd, 3rd | −18 dBFS (0 VU) | −6 dBFS | 0 dBFS |
+|---|---|---|---|---|
+| 20 Hz | −93.1, −98.0 dB | −81.1, −74.0 dB | −69.1, −50.0 dB | −63.1, −38.0 dB |
+| 50 Hz | −92.8, −111.4 dB | −80.8, −87.4 dB | −68.8, −63.4 dB | −62.8, −51.4 dB |
+| 100 Hz | −92.7, −123.0 dB | −80.7, −99.1 dB | −68.7, −75.1 dB | −62.7, −63.1 dB |
+| 1 kHz | −92.7, −152.9 dB | −80.7, −138.8 dB | −68.7, −114.9 dB | −62.7, −103.0 dB |
+
+At 0 VU the 2nd harmonic is 0.009 % (the fitted line); TUBE adds the most on loud, low notes. The needle's scale
+starts at −60 dB, so TUBE alone moves it only with loud, low notes; the hint over the meter gives the reading.
+
+Harmonics of a tone at the band's centre, relative to the tone going in (HARMONICS at 100 %, TUBE off):
 
 | cut | LOW 250 / 400: 2nd, 3rd | MID: 2nd, 3rd |
 |---|---|---|
@@ -100,13 +141,17 @@ Harmonics of a tone at the band's centre, relative to the tone going in (HARMONI
 | 6 dB | −30.5 dB, −40.0 dB | −30.5 dB, −42.5 dB |
 | 12 dB | −26.9 dB, −36.5 dB | −26.9 dB, −39.0 dB |
 
-With nothing cut or boosted, Output at 0 dB and the lever up, the output is the input bit for bit.
+With nothing cut or boosted, TUBE off, Output at 0 dB and the lever up, the output is the input bit for bit.
 
-Sessions saved with Kanna 1.0 open with every BOOST at 0 dB and sound as they did: with the boosts at 0 dB,
-every render of the 1.0.0 measurement suite comes out bit for bit as from the 1.0.0 build (compared on
-Windows). The nine parameters of 1.0 keep their IDs, ranges and order; the three boosts come after them,
-also in an Audio Unit's list, so automation recorded with 1.0 stays where it was. The window is larger
-than in 1.0 (1176 × 544 at 100 %, was 1080 × 500); the UI scale setting is kept.
+Sessions saved with Kanna 1.0 or 1.1 have no TUBE in them: they open with TUBE off and sound as they did. With
+TUBE off, every render of the 1.1.0 measurement suite (1236, and the two speed renders) comes out bit for bit as
+from the public 1.1.0 Windows build (compared on Windows), and a session saved by the 1.0.0 and one saved by the
+1.1.0 VST3 (`tests/data`) load with TUBE off and render bit for bit as the same settings made by hand (M26b,
+M26c). TUBE is off from the first sample also when a host loads the session after preparing the plug-in, before
+any audio (`KannaUiShot`). A new instance starts with TUBE on. Since 1.1, sessions saved with 1.0 open with
+every BOOST at 0 dB. The nine parameters of 1.0, then the three boosts of 1.1, then TUBE keep their IDs, ranges
+and order, also in an Audio Unit's list, so automation recorded with 1.0 or 1.1 stays where it was. The window
+is 1176 × 544 at 100 % as in 1.1 (1080 × 500 in 1.0); the UI scale setting is kept.
 
 Things to know: the ratio is the same at any level (down to −80 dBFS of removed signal), unlike hardware
 whose distortion grows with level. Two notes also make a sum tone, and two notes far outside the band's
@@ -125,7 +170,10 @@ already takes a little off well below its corner, a tone in that octave gets a 2
 nothing above it (5 kHz alone through HIGH 10 k at 12 dB: the tone drops 2.6 dB and 10 kHz appears 34 dB
 under it). These are measured by M8b (at 48 kHz) and M14 (hiss, at 44.1, 48 and 96 kHz) in
 `tests/check_kanna.py`. The harmonics pass through the oversampling filters and are not delay compensated;
-the EQ itself has no delay.
+the EQ itself has no delay. TUBE's harmonics do not depend on the level the way the cuts' do: they follow the
+level, as a tube stage's would. TUBE costs some processing: on the Windows machine these numbers come from, with three
+bands at 6 dB the best of three measurements was 159 to 161 times real time with TUBE on and 173 to 176 times with
+it off, in four runs of the suite (M16; single measurements went down to 112 times on the busy machine).
 
 `tests/check_kanna.py` measures the built plug-in in a host (`KannaHost`): no cut = bit-exact, latency,
 every curve against its analogue prototype, harmonic amounts against the cut (and against a Python model
@@ -134,13 +182,18 @@ of the signal path), level independence, aliasing, difference tones, hiss, switc
 sizes, silence / DC / NaN input, state, the program (preset) name it reports, stereo; for BOOST, each boost
 against the cut of the same amount (mirrored, flat together) and its analogue curve, no harmonics from a boost
 and none changed by one, automation, frequency switching and bypass, 32 / 64 bit, block sizes and stereo with
-boosts, and a session saved by the 1.0.0 VST3 (`tests/data`) loaded into this build. CI runs it on macOS (VST3
-and AU) and on Windows (VST3), plus `auval` and the UI test (`KannaUiShot`, which also checks at every UI scale
-that nothing on the panel is clipped or lies on top of something else).
-Through the Audio Unit the 64-bit renders and the saved 1.0.0 session (a VST3 state) are left out (JUCE's Audio
-Unit hosting, which `KannaHost` uses, has no 64-bit processing), and the parameter names are compared as two
-groups: the nine of 1.0 first, the three boosts last, each in any order (an Audio Unit lists its parameters by
-version hint, each group in an order of its own).
+boosts, and a session saved by the 1.0.0 VST3 (`tests/data`) loaded into this build. M1–M31 run with TUBE off.
+For TUBE (M32–M36): its 2nd and 3rd harmonic against level and frequency, against the design and against a Python
+model of the stage, the tone's own level, DC (also with DC in), aliasing, latency, switching it on and off,
+Bypass, HARMONICS, the cuts' harmonics with it on, 32 / 64 bit, block sizes, stereo, silence and NaN input; the
+sessions saved by 1.0.0 and 1.1.0 open with TUBE off (M26b, M26c); the speed (M16) with TUBE on and off, each
+measured three times and judged by the best. CI runs it on macOS (VST3 and AU) and on Windows (VST3), plus
+`auval` and the UI test (`KannaUiShot`, which also checks at every UI scale that nothing on the panel is clipped
+or lies on top of something else, and the TUBE lever, its lamp, its Undo and the state rules).
+Through the Audio Unit the 64-bit renders and the saved 1.0.0 and 1.1.0 sessions (VST3 states) are left out
+(JUCE's Audio Unit hosting, which `KannaHost` uses, has no 64-bit processing), and the parameter names are
+compared as three groups: the nine of 1.0 first, then the three boosts, TUBE last, each group in any order (an
+Audio Unit lists its parameters by version hint, each group in an order of its own).
 
 Bypass and `reset()`: when a host switches Bypass on through an Audio Unit's bypass property, JUCE's Audio
 Unit wrapper sets the Bypass parameter and then calls the plug-in's `reset()`, whether or not audio is
@@ -157,6 +210,17 @@ at the start of the new render begins from the earlier audio.
 `KannaUiShot` makes the wrapper's two calls on the processor, and a `reset()` made before Bypass goes on (M20b);
 M20b in `check_kanna.py` switches the host's own bypass through `KannaHost`, which in the macOS Audio Unit run
 goes through JUCE's wrapper. Not tried in a DAW.
+
+## Changes in 1.2.0
+
+- **TUBE lever** (under HARMONICS; IN moved under OUTPUT): the tube stage's own harmonics, made from the EQ's
+  output whatever is cut: the 2nd harmonic of the make-up amplifier (−80.7 dB at 0 VU, 1 dB more per dB of level)
+  and the 3rd of the output transformer (growing towards low frequencies). On in a new instance.
+- Sessions saved with 1.0 or 1.1 open with TUBE off and sound as before (bit for bit in every comparison made, on
+  Windows); automation stays where it was (TUBE is the last parameter).
+- HARMONICS sets the harmonics of the cuts only; the needle shows all added harmonics, TUBE's included; the band
+  lamps show their cuts' harmonics only.
+- Tests: M32–M36 for TUBE, M26c (a session saved by 1.1.0), M16 measured three times with TUBE on and off.
 
 ## Build
 
