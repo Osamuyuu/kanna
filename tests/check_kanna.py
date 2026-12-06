@@ -1415,18 +1415,28 @@ if run_batch():
         go()
 
     # ---------------------------------------------------------------- M16 speed (on its own: nothing else running in the host)
-    # A shared build machine can be busy for a while: each setting is measured three times and judged by the best
-    # (as K10 in Kohaku's measurements), and all three are printed.
+    # The bar is set for GitHub's shared macOS runners, which run this three to five times slower than a desktop PC and
+    # vary from run to run (TUBE off there: 36 to 76x, against about 175x on the Windows machine of the README). The
+    # three settings are measured in turn, three rounds (so a busy spell hits all of them), and each is judged by its
+    # best: at least 20x real time (stereo 48 kHz: about 5 % of one core), and TUBE on may cost at most twice what
+    # TUBE off costs in the same rounds. All measurements are printed.
     fs = 48000
     x = np.stack([noise(fs, 20.0, 0.1, seed=31), noise(fs, 20.0, 0.1, seed=32)], axis=1).astype(np.float32)
     sf.write(os.path.join(WORK, "m16_in.wav"), x, fs, subtype="FLOAT")
-    for what, par in (("three bands at 6 dB, TUBE on (a new instance's setting)", params(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0), tube=True)),
-                      ("three bands at 6 dB, TUBE off", params(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0))),
-                      ("with BOOST: every band also boosted 3 dB, TUBE on", params(low=(1, 6.0, 3.0), mid=(1, 6.0, 3.0), high=(1, 6.0, 3.0), tube=True))):
-        xrts = [float(run_single([os.path.join(WORK, "m16_in.wav"), os.path.join(WORK, f"m16_out_{k}.wav"), *par, "--block", "512"]).get("xrt", 0.0))
-                for k in range(3)]
-        check(f"M16 speed: stereo 48 kHz, block 512, {what}: the best of three at least 50x real time", max(xrts) >= 50.0,
-              " / ".join(f"{v:.0f}" for v in xrts) + "x")
+    m16 = (("three bands at 6 dB, TUBE on (a new instance's setting)", params(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0), tube=True)),
+           ("three bands at 6 dB, TUBE off", params(low=(1, 6.0), mid=(1, 6.0), high=(1, 6.0))),
+           ("with BOOST: every band also boosted 3 dB, TUBE on", params(low=(1, 6.0, 3.0), mid=(1, 6.0, 3.0), high=(1, 6.0, 3.0), tube=True)))
+    xrts = [[] for _ in m16]
+    for k in range(3):
+        for j, (what, par) in enumerate(m16):
+            xrts[j].append(float(run_single([os.path.join(WORK, "m16_in.wav"), os.path.join(WORK, f"m16_out_{j}_{k}.wav"), *par,
+                                             "--block", "512"]).get("xrt", 0.0)))
+    for j, (what, par) in enumerate(m16):
+        check(f"M16 speed: stereo 48 kHz, block 512, {what}: the best of three at least 20x real time", max(xrts[j]) >= 20.0,
+              " / ".join(f"{v:.0f}" for v in xrts[j]) + "x")
+    on, off = max(xrts[0]), max(xrts[1])
+    check("M16 ... TUBE on costs at most twice TUBE off (best on at least half the best off, same rounds)", on >= 0.5 * off,
+          f"{on:.0f}x / {off:.0f}x = {on / off if off > 0 else 0.0:.2f}")
 
     r = run_single([os.path.join(WORK, "m16_in.wav"), os.path.join(WORK, "m16_out.wav"), "--editor"])
     check("the plug-in's own editor opens in a host window, runs with audio and closes", "latency" in r)
