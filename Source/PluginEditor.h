@@ -8,7 +8,7 @@
 namespace kanna
 {
 
-/** Everything inside the plug-in window, at its design size of 1080 x 500 (the editor scales this as a whole
+/** Everything inside the plug-in window, at its design size of 1176 x 544 (the editor scales this as a whole
     for the UI scale setting). The fixed parts of the panel are drawn once into an image; only what moves
     (knobs, lamps, needle, value boxes, lever, curve glyphs, buttons) is a component. */
 class MainView : public juce::Component,
@@ -40,6 +40,8 @@ public:
         StepSelector selector;
         CurveGlyph glyph;
         JewelLamp lamp;
+        PointerKnob boost;
+        ValueBox boostValue;
     };
 
     Module low, mid, high;

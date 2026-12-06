@@ -6,7 +6,7 @@ if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 endif()
 
-project(Kanna VERSION 1.0.0)
+project(Kanna VERSION 1.1.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -48,7 +48,7 @@ juce_add_plugin(Kanna
     VST3_CATEGORIES Fx EQ
     AU_MAIN_TYPE kAudioUnitType_Effect
     BUNDLE_ID com.osamuyuu.kanna
-    DESCRIPTION "Cut-only EQ that adds harmonics in proportion to the cut"
+    DESCRIPTION "Three-band EQ that adds harmonics in proportion to the cut, with a small boost per band"
     NEEDS_WEB_BROWSER FALSE
     NEEDS_CURL FALSE)
 

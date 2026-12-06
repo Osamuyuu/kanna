@@ -86,6 +86,7 @@ private:
 
     std::atomic<float>* rawFreq[kanna::kNumBands] {};
     std::atomic<float>* rawCut[kanna::kNumBands] {};
+    std::atomic<float>* rawBoost[kanna::kNumBands] {};
     std::atomic<float>* rawHarm = nullptr;
     std::atomic<float>* rawOutput = nullptr;
     std::atomic<float>* rawBypass = nullptr;

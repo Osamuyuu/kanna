@@ -15,8 +15,12 @@
 //                         VST3 hosting sets the plug-in's bypass parameter with it, its Audio Unit hosting the Audio
 //                         Unit's bypass property
 //   --state               save the state, load it into a second instance, compare the parameters
+//   --save-state FILE     write the plug-in's state (as this host saves it) to FILE after the render
+//   --load-state FILE     load a state written by --save-state (by any version) before the render, after the
+//                         parameters given above; RESULT values= then shows what it set
 //   --editor              open the plug-in's editor off-screen for a moment with audio running
-// Each job prints one line "RESULT key=value ..." that the measurement script reads.
+// Each job prints one line "RESULT key=value ..." that the measurement script reads (names= and values= list every
+// parameter in the host's order, spaces as _).
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -90,6 +94,7 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
     int block = 512;
     bool randomBlocks = false, stateTest = false, useDouble = false, editorTest = false;
     double hostBypassAt = -1.0;
+    String saveStateTo, loadStateFrom;
     StringPairArray params;
     Array<Change> changes;
     Array<Ramp> ramps;
@@ -102,6 +107,8 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
         else if (s == "--state")                       stateTest = true;
         else if (s == "--editor")                      editorTest = true;
         else if (s == "--host-bypass" && i + 1 < a.size()) hostBypassAt = a[++i].getDoubleValue();
+        else if (s == "--save-state" && i + 1 < a.size())  saveStateTo = a[++i];
+        else if (s == "--load-state" && i + 1 < a.size())  loadStateFrom = a[++i];
         else if (s == "--change" && i + 2 < a.size())
         {
             Change c;
@@ -149,6 +156,14 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
 
     for (const auto& k : params.getAllKeys())
         setParam (*inst, k, params[k], true);
+    if (loadStateFrom.isNotEmpty())
+    {
+        MemoryBlock mb;
+        if (! File (loadStateFrom).loadFileAsData (mb) || mb.isEmpty()) { say ("cannot read state " + loadStateFrom); return 10; }
+        inst->setStateInformation (mb.getData(), (int) mb.getSize());
+        MessageManager::getInstance()->runDispatchLoopUntil (50);
+        say ("  loaded state " + loadStateFrom + " (" + String ((int) mb.getSize()) + " bytes)");
+    }
 
     inst->setNonRealtime (true);
     inst->prepareToPlay (sr, block);
@@ -277,6 +292,14 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
         }
     }
 
+    if (saveStateTo.isNotEmpty())
+    {
+        MemoryBlock mb;
+        inst->getStateInformation (mb);
+        if (mb.isEmpty() || ! File (saveStateTo).replaceWithData (mb.getData(), mb.getSize())) { say ("cannot write state " + saveStateTo); return 11; }
+        say ("  saved state " + saveStateTo + " (" + String ((int) mb.getSize()) + " bytes)");
+    }
+
     int mism = -1;
     if (stateTest)
     {
@@ -302,15 +325,19 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
             }
     }
 
-    String names;
+    String names, values;
     for (auto* p : inst->getParameters())
+    {
         names << p->getName (100) << "|";
+        values << p->getCurrentValueAsText() << "|";
+    }
     say ("RESULT latency=" + String (inst->getLatencySamples()) + " nonfinite=" + String (nonFinite)
          + " xrt=" + String (len / sr * 1000.0 / ms, 1) + " statemism=" + String (mism)
          + " nparams=" + String (inst->getParameters().size()) + " double=" + String (dbl ? 1 : 0)
          + " tail=" + String (inst->getTailLengthSeconds(), 3)
          + " programs=" + programList (*inst).replaceCharacter (' ', '_')
-         + " names=" + names.replaceCharacter (' ', '_'));
+         + " names=" + names.replaceCharacter (' ', '_')
+         + " values=" + values.replaceCharacter (' ', '_'));
     inst->releaseResources();
     return 0;
 }

@@ -6,6 +6,8 @@ exit code 0 = every check passes
 Every signal is rendered through the real plug-in in one KannaHost batch, then the results are compared with
 the analogue curves, with the harmonic amounts the design calls for, and with a model of the signal path
 written here in Python (the same filters and waveshaper, made independently of the C++).
+The BOOST checks (M28-M31) compare each boost with the cut of the same amount (the boost is that cut turned upside
+down) and with the cut alone, and check that a boost makes no harmonics.
 """
 import math
 import os
@@ -35,6 +37,9 @@ C3 = (0.02, 0.015, 0.0)
 HIGH_MAX_GAIN = 3.0         # HIGH brings its carrier up to the level of what was removed, at most this many times
 CUT_MAX = 12.0
 CUT_SKEW = math.log(0.5) / math.log(4.0 / 12.0)      # the Cut knob's taper: 4 dB at the middle
+BOOST_MAX = 6.0
+BOOST_SKEW = math.log(0.5) / math.log(2.0 / 6.0)    # the Boost knob's taper: 2 dB at the middle
+FIXTURE_100 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "state_1.0.0_vst3.bin")
 BAND_NAME = ("LOW", "MID", "HIGH")
 fails = 0
 
@@ -56,7 +61,8 @@ def pos_name(b, i):
 
 # ------------------------------------------------------------------ parameters as normalised values
 def params(low=None, mid=None, high=None, harm=100.0, output=0.0, bypass=False):
-    """low / mid / high = (frequency index, cut in dB) or None for the default position at 0 dB."""
+    """low / mid / high = (frequency index, cut in dB[, boost in dB]) or None for the default position at 0 dB
+    (a boost not given is left at its default, 0 dB)."""
     out = []
     for name, band, n in (("Low", low, 3), ("Mid", mid, 3), ("High", high, 2)):
         if band is not None:
@@ -65,6 +71,9 @@ def params(low=None, mid=None, high=None, harm=100.0, output=0.0, bypass=False):
     out.append(f"Harmonics=@{harm / 200.0:.8f}")
     out.append(f"Output=@{(output + 12.0) / 24.0:.8f}")
     out.append(f"Bypass=@{1 if bypass else 0}")
+    for name, band in (("Low", low), ("Mid", mid), ("High", high)):
+        if band is not None and len(band) > 2:
+            out.append(f"{name} Boost Amount={boost_norm(band[2])}")
     return out
 
 
@@ -72,8 +81,12 @@ def cut_norm(cut_db):
     return f"@{(cut_db / CUT_MAX) ** CUT_SKEW:.8f}"
 
 
-def band_params(b, i, cut, **kw):
-    return params(**{("low", "mid", "high")[b]: (i, cut)}, **kw)
+def boost_norm(boost_db):
+    return f"@{(boost_db / BOOST_MAX) ** BOOST_SKEW:.8f}"
+
+
+def band_params(b, i, cut, boost=None, **kw):
+    return params(**{("low", "mid", "high")[b]: (i, cut) if boost is None else (i, cut, boost)}, **kw)
 
 
 # ------------------------------------------------------------------ the batch
@@ -171,7 +184,7 @@ def above(x, fs, f):
 
 # ------------------------------------------------------------------ the analogue curves (design section "EQ")
 def analog_gain(b, i, cut, f):
-    """Complex gain of the analogue prototype of position (b, i) at f."""
+    """Complex gain of the analogue prototype of position (b, i) at f (a boost of B dB: 1 / analog_gain(b, i, B, f))."""
     x = np.asarray(f, dtype=np.float64) / FREQS[b][i]
     if b == HIGH:
         G = 10.0 ** (-cut / 20.0)
@@ -200,6 +213,12 @@ def rbj(kind, f, fs, Q=0.70710678):
 def filt(kind, f, fs, x, Q=0.70710678):
     b, a = rbj(kind, f, fs, Q)
     return lfilter(b, a, x)
+
+
+def boost_ba(b, i, boost, fs):
+    """The boost: the cut of the same amount upside down (numerator and denominator swapped)."""
+    num, den = eq_ba(b, i, boost, fs)
+    return np.asarray(den) / num[0], np.asarray(num) / num[0]
 
 
 def eq_ba(b, i, cut, fs):
@@ -251,13 +270,18 @@ def shaper(s, b, fsrc, fs):
 
 
 def model(x, fs, low=None, mid=None, high=None, harm=1.0):
-    """EQ + harmonics of a mono signal; returns (output, harmonics alone)."""
+    """EQ + harmonics of a mono signal; returns (output, harmonics alone). A band: (position, cut[, boost])."""
     y = np.asarray(x, dtype=np.float64)
     hsum = np.zeros(len(y))
     for b, band in ((LOW, low), (MID, mid), (HIGH, high)):
-        if band is None or band[1] == 0:
+        if band is None:
             continue
-        i, cut = band
+        i, cut = band[0], band[1]
+        if len(band) > 2 and band[2] != 0 and cut == 0:
+            y = lfilter(*boost_ba(b, i, band[2], fs), y)      # the boost alone: no harmonics
+            continue
+        if cut == 0:
+            continue
         fc = FREQS[b][i]
         num, den = eq_ba(b, i, cut, fs)
         o = lfilter(num, den, y)
@@ -276,6 +300,8 @@ def model(x, fs, low=None, mid=None, high=None, harm=1.0):
             fsrc = fc
         hsum += shaper(s, b, fsrc, fs)
         y = o
+        if len(band) > 2 and band[2] != 0:
+            y = lfilter(*boost_ba(b, i, band[2], fs), y)      # after the cut; the harmonics come from the cut only
     return y + harm * hsum, hsum
 
 
@@ -779,7 +805,16 @@ def m19_to_m27():
     blocks.append(("random 1-512", render("m23_random", x, fs, params(**cut_all), ("--block", 512, "--random"))))
     state = render("m26", noise(fs, 0.2, 0.1), fs,
                    ["Low Freq=@1", "Low Cut Amount=@0.3", "Mid Freq=@0.5", "Mid Cut Amount=@0.71", "High Freq=@0", "High Cut Amount=@0.44",
-                    "Harmonics=@0.37", "Output=@0.61", "Bypass=@1"], ("--state",))
+                    "Harmonics=@0.37", "Output=@0.61", "Bypass=@1", "Low Boost Amount=@0.8", "Mid Boost Amount=@0.35",
+                    "High Boost Amount=@0.62"], ("--state",))
+    # a session saved with Kanna 1.0.0 (its VST3, through this host: tests/data, LOW 400 -3.3, MID 700 -7.7, HIGH 5k -11,
+    # Harmonics 137 %, Output -4.5 dB), loaded into an instance whose boosts are up; and the same nine set by hand
+    if not IS_AU:
+        x26 = noise(fs, 1.0, 0.1, seed=26)
+        old_load = render("m26b_load", x26, fs, ["Low Boost Amount=@1", "Mid Boost Amount=@0.5", "High Boost Amount=@0.25"],
+                          ("--load-state", FIXTURE_100))
+        old_set = render("m26b_set", x26, fs, ["Low Freq=@1", "Low Cut Amount=3.3", "Mid Freq=@0.5", "Mid Cut Amount=7.7", "High Freq=@0",
+                                               "High Cut Amount=11", "Harmonics=137", "Output=-4.5", "Bypass=@0"])
     lr = np.stack([sine(fs, 700, 2.0, 0.25), np.zeros(2 * fs)], axis=1)
     k_lr = render("m27_lr", lr, fs, band_params(MID, 1, 6.0))
     two = np.stack([sine(fs, 700, 2.0, 0.25), sine(fs, 250, 2.0, 0.2)], axis=1)
@@ -804,14 +839,25 @@ def m19_to_m27():
         w = max(db(np.max(np.abs(out(k) - ref))) for n, k in blocks[1:])
         check("M23 host block sizes 1 / 17 / 4096 / random against 512: difference under -120 dBFS", w <= -120.0, f"{w:.1f} dBFS")
         r = result(state)
-        check("M26 state: saved and loaded into a new instance, all parameters come back", r.get("statemism") == "0" and r.get("nparams") == "9",
-              f"{r.get('nparams')} parameters, {r.get('statemism')} mismatches")
-        want = "Low_Freq|Low_Cut_Amount|Mid_Freq|Mid_Cut_Amount|High_Freq|High_Cut_Amount|Harmonics|Output|Bypass|"
-        got = r.get("names", "")
-        if IS_AU:       # the same nine names, in the Audio Unit's own order
-            check("M26 parameter names as the host sees them (Audio Unit: any order)", sorted(got.split("|")) == sorted(want.split("|")), got)
+        check("M26 state: saved and loaded into a new instance, all parameters come back (boosts included)",
+              r.get("statemism") == "0" and r.get("nparams") == "12", f"{r.get('nparams')} parameters, {r.get('statemism')} mismatches")
+        old = "Low_Freq|Low_Cut_Amount|Mid_Freq|Mid_Cut_Amount|High_Freq|High_Cut_Amount|Harmonics|Output|Bypass".split("|")
+        new = "Low_Boost_Amount|Mid_Boost_Amount|High_Boost_Amount".split("|")
+        got = r.get("names", "").rstrip("|").split("|")
+        if IS_AU:       # an Audio Unit lists its parameters by version hint (1.0's first), each group in an order of its own
+            check("M26 parameter names as the host sees them: the nine of 1.0 first, the three boosts last (Audio Unit: any order within each)",
+                  sorted(got[:9]) == sorted(old) and sorted(got[9:]) == sorted(new), "|".join(got))
         else:
-            check("M26 parameter names as the host sees them, in the order they were declared", got == want, got)
+            check("M26 parameter names as the host sees them, in the order they were declared: the nine of 1.0, then the three boosts",
+                  got == old + new, "|".join(got))
+        if IS_AU:
+            print("[skip] M26b a session saved by Kanna 1.0.0 (the saved state in tests/data is the VST3's)", flush=True)
+        else:
+            v = result(old_load).get("values", "").rstrip("|").split("|")
+            want_v = "400_Hz|-3.3_dB|700_Hz|-7.7_dB|5_kHz|-11.0_dB|137_%|-4.5_dB|Off|0.0_dB|0.0_dB|0.0_dB".split("|")
+            check("M26b a session saved by Kanna 1.0.0, loaded into an instance whose boosts were up: the nine as saved, every boost 0 dB",
+                  v == want_v, "|".join(v))
+            check("M26b ... and it renders bit for bit as the same nine set by hand", np.array_equal(out(old_load), out(old_set)))
         # no presets: the one program a host can list (an Audio Unit as a factory preset; JUCE's Audio Unit wrapper
         # would name an empty one "Untitled") is called None
         check("M26 presets the plug-in reports to the host: one, named None" + (" (Audio Unit factory presets)" if IS_AU else " (VST3 program list)"),
@@ -866,7 +912,200 @@ def m24_m25():
     analyses.append(go)
 
 
-for t in (m1, m2_to_m5, m6_m10, m_model, m8, m8b, m9_m15, m11, m12, m13_m14, m17_m18_m20_m21, m19_to_m27, m24_m25):
+# ---------------------------------------------------------------- M28 BOOST curves: the cut of the same amount mirrored
+def m28():
+    N = 65536
+    runs = []
+    for fs in RATES:
+        x = np.zeros(N)
+        x[100] = 0.5
+        for b, i in POSITIONS:
+            for amt in (1.0, 3.0, 6.0):
+                runs.append((fs, b, i, amt,
+                             render(f"m28_{fs}_{b}{i}_b{int(amt)}", x, fs, band_params(b, i, 0.0, amt, harm=0.0)),
+                             render(f"m28_{fs}_{b}{i}_c{int(amt)}", x, fs, band_params(b, i, amt, harm=0.0)),
+                             render(f"m28_{fs}_{b}{i}_bc{int(amt)}", x, fs, band_params(b, i, amt, amt, harm=0.0))))
+
+    def go():
+        shift = 0.5 * np.exp(-2j * np.pi * np.arange(N // 2 + 1) * 100 / N)
+        mirror = flat = 0.0
+        mirror_at = flat_at = ""
+        worst = {"bell": 0.0, "shelf": 0.0}
+        worst_at = {"bell": "", "shelf": ""}
+        ref_err, lowest, early, time_flat = 0.0, 200.0, 0.0, 0.0
+        for fs, b, i, amt, kb, kc, kbc in runs:
+            yb, yc, ybc = (out(k)[:, 0].astype(np.float64) for k in (kb, kc, kbc))
+            f = np.arange(N // 2 + 1) * fs / N
+            sel = (f >= 20) & (f <= 20000)
+            gb, gc, gbc = (20 * np.log10(np.abs(np.fft.rfft(y) / shift)) for y in (yb, yc, ybc))
+            e = float(np.max(np.abs(gb[sel] + gc[sel])))
+            if e > mirror:
+                mirror, mirror_at = e, f"{pos_name(b, i)} {amt:g} dB at {fs} Hz"
+            e = float(np.max(np.abs(gbc[sel])))
+            if e > flat:
+                flat, flat_at = e, f"{pos_name(b, i)} {amt:g} dB at {fs} Hz"
+            kind = "shelf" if (b == HIGH or (b == LOW and i == 0)) else "bell"
+            e = float(np.max(np.abs(gb[sel] + 20 * np.log10(np.abs(analog_gain(b, i, amt, f[sel]))))))
+            if e > worst[kind]:
+                worst[kind], worst_at[kind] = e, f"{pos_name(b, i)} +{amt:g} dB at {fs} Hz"
+            lowest = min(lowest, float(np.min(gb[1:])))
+            fc = FREQS[b][i]
+            n = np.arange(N)
+            at_fc = abs(np.sum(yb * np.exp(-2j * np.pi * fc * (n - 100) / fs))) / 0.5
+            ref_err = max(ref_err, abs(db(at_fc) - (amt / 2 if kind == "shelf" else amt)))
+            early = max(early, float(np.max(np.abs(yb[:100]))), float(np.max(np.abs(ybc[:100]))))
+            time_flat = max(time_flat, float(np.max(np.abs(ybc - np.where(n == 100, 0.5, 0.0)))))
+        check("M28 BOOST = the CUT of the same amount mirrored in dB (8 positions, 1 / 3 / 6 dB, 20 Hz - 20 kHz, 3 rates): within 0.001 dB",
+              mirror <= 0.001, f"worst {mirror:.2e} dB: {mirror_at}")
+        check("M28 BOOST + CUT of the same amount is flat: within 0.001 dB", flat <= 0.001, f"worst {flat:.2e} dB: {flat_at}")
+        print(f"       (the impulse through BOOST + CUT of the same amount: largest difference from the impulse {db(time_flat):.1f} dBFS, "
+              f"the impulse 0.5 = {db(0.5):.1f} dBFS)", flush=True)
+        check("M28 BOOST bells follow the analogue curve (the cut's upside down) within 0.2 dB", worst["bell"] <= 0.2,
+              f"worst {worst['bell']:.3f} dB: {worst_at['bell']}")
+        check("M28 BOOST shelves follow the analogue curve within 0.5 dB", worst["shelf"] <= 0.5,
+              f"worst {worst['shelf']:.3f} dB: {worst_at['shelf']}")
+        check("M28 BOOST at the named frequency: bell = +boost, shelf = +boost / 2, within 0.1 dB", ref_err <= 0.1, f"worst {ref_err:.4f} dB")
+        check("M28 BOOST only raises: no frequency is lowered by more than 0.01 dB", lowest >= -0.01, f"lowest gain {lowest:+.4f} dB")
+        check("M28 BOOST adds no latency: nothing comes out before the impulse (BOOST alone and with CUT)", early == 0.0, f"{early:.3g}")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M29 BOOST makes no harmonics; with a CUT, the CUT's harmonics
+def m29():
+    a = 10 ** (-12 / 20)
+    runs = []
+    for fs in RATES:
+        for b, i in POSITIONS:
+            fc = int(FREQS[b][i])
+            x = sine(fs, fc // 2, 2.5, a) + sine(fs, int(1.2 * fc), 2.5, a) if b == HIGH else sine(fs, fc, 2.5, a)
+            f0 = fc // 2 if b == HIGH else fc
+            for amt in (3.0, 6.0):
+                tag = f"m29_{fs}_{b}{i}_{int(amt)}"
+                ks = {name: render(f"{tag}_{name}", x, fs, band_params(b, i, cut, boost, harm=h))
+                      for name, cut, boost, h in (("b0", 0.0, amt, 0.0), ("b200", 0.0, amt, 200.0), ("c0", amt, None, 0.0),
+                                                  ("c100", amt, None, 100.0), ("bc0", amt, amt, 0.0), ("bc100", amt, amt, 100.0))}
+                runs.append((fs, b, i, amt, f0, x, ks))
+
+    def go():
+        same, lin, harm_only, diff, lvl, eq_flat = [], -300.0, -300.0, -300.0, 0.0, -300.0
+        print("   BOOST + CUT of the same amount: harmonics against those of the CUT alone, relative to the input tone (48 kHz):"
+              "  position, amount | H2 H3 (CUT) | H2 H3 (BOOST + CUT)")
+        for fs, b, i, amt, f0, x, ks in runs:
+            if not np.array_equal(out(ks["b0"]), out(ks["b200"])):
+                same.append(f"{pos_name(b, i)} +{amt:g} dB at {fs} Hz")
+            yb = out(ks["b0"])[:, 0].astype(np.float64)
+            ref = lfilter(*boost_ba(b, i, amt, fs), np.asarray(inp(ks["b0"])[:, 0], dtype=np.float64))
+            lin = max(lin, db(np.max(np.abs(yb - ref)) / a))
+            orders = (2,) if b == HIGH else (2, 3)
+            harm_only = max(harm_only, max(db(amp_at(out(ks["b200"])[:, 0], fs, f0 * n) / a) for n in orders))
+            hc = out(ks["c100"])[:, 0].astype(np.float64) - out(ks["c0"])[:, 0]
+            hbc = out(ks["bc100"])[:, 0].astype(np.float64) - out(ks["bc0"])[:, 0]
+            diff = max(diff, db(np.max(np.abs(hbc - hc)) / a))
+            lc = [db(amp_at(hc, fs, f0 * n) / a) for n in orders]
+            lbc = [db(amp_at(hbc, fs, f0 * n) / a) for n in orders]
+            lvl = max(lvl, max(abs(p - q) for p, q in zip(lc, lbc)))
+            eq_flat = max(eq_flat, db(np.max(np.abs(out(ks["bc0"])[:, 0].astype(np.float64) - inp(ks["bc0"])[:, 0]))))
+            if fs == 48000 and amt == 6.0:
+                print(f"     {pos_name(b, i):9s} {amt:g} dB | " + " ".join(f"{v:6.1f}" for v in lc).ljust(13)
+                      + " | " + " ".join(f"{v:6.1f}" for v in lbc))
+        check("M29 BOOST alone (every position, 3 / 6 dB, 3 rates): Harmonics 200 % renders bit for bit as Harmonics 0 % (no harmonics at all)",
+              not same, ", ".join(same) if same else f"{len(runs)} pairs")
+        check("M29 ... and its output is the linear boost filter (the Python model): difference at least 120 dB under the tone",
+              lin <= -120.0, f"largest {lin:.1f} dB")
+        check("M29 ... no 2nd or 3rd harmonic of the tone (Harmonics 200 %): at least 120 dB under it", harm_only <= -120.0, f"strongest {harm_only:.1f} dB")
+        check("M29 BOOST + CUT of the same amount: the harmonics are the CUT's alone (difference at least 120 dB under the tone)",
+              diff <= -120.0, f"largest {diff:.1f} dB")
+        check("M29 ... their 2nd and 3rd harmonic within 0.01 dB of the CUT's alone", lvl <= 0.01, f"worst {lvl:.4f} dB")
+        check("M29 BOOST + CUT of the same amount with Harmonics 0 %: the output is the input (difference under -120 dBFS)",
+              eq_flat <= -120.0, f"largest {eq_flat:.1f} dBFS")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M30 BOOST automation, frequency switch, back to 0, bypass
+def m30():
+    zip_ = [(fs, render(f"m30z_{fs}", sine(fs, 1000, 2.0, 0.25), fs, band_params(MID, 2, 0.0, 0.0, harm=0.0),
+                        ("--block", 64, "--ramp", "Mid Boost Amount", 0, 1, 1.0, 1.05))) for fs in RATES]
+    sw = []
+    for fs in RATES:
+        for f in (100, 300):
+            sw.append((fs, f, render(f"m30s_{fs}_{f}", sine(fs, f, 3.0, 0.25), fs, band_params(LOW, 0, 0.0, 6.0, harm=0.0),
+                                     ("--change", 1.0, "Low Freq=@0.5", "--change", 1.5, "Low Freq=@1", "--change", 2.0, "Low Freq=@0"))))
+    back = [(fs, render(f"m30r_{fs}", noise(fs, 2.0, 0.1, seed=3), fs,
+                        params(low=(0, 0.0, 6.0), mid=(1, 6.0, 6.0), high=(1, 0.0, 6.0), harm=200.0),
+                        ("--change", 1.0, "Low Boost Amount=@0", "--change", 1.0, "Mid Boost Amount=@0", "--change", 1.0, "High Boost Amount=@0",
+                         "--change", 1.0, "Mid Cut Amount=@0"))) for fs in RATES]
+    byp = [(fs, render(f"m30b_{fs}", sine(fs, 300, 2.0, 0.25), fs, params(low=(1, 0.0, 6.0), mid=(1, 3.0, 6.0), high=(1, 0.0, 6.0)),
+                       ("--change", 1.0, "Bypass=@1"))) for fs in RATES]
+
+    def go():
+        w = -300.0
+        for fs, k in zip_:
+            y = out(k)[int(0.9 * fs):int(1.3 * fs), 0].astype(np.float64)
+            sp = np.abs(np.fft.rfft(y * np.hanning(len(y))))
+            f = np.arange(len(sp)) * fs / len(y)
+            w = max(w, db(np.max(sp[np.abs(f - 1000) > 2000]) / np.max(sp)))
+            tail = out(k)[-fs // 2:, 0].astype(np.float64)
+            end = db(2 * abs(np.mean(tail * np.exp(-2j * np.pi * 1000 * np.arange(len(tail)) / fs))) / 0.25)
+            w = max(w, -300.0 if abs(end + db(abs(analog_gain(MID, 2, 6.0, 1000.0)))) < 0.3 else 0.0)
+        check("M30 MID 1.2k BOOST automated 0 -> 6 dB in 50 ms under a 1 kHz tone: no zipper sidebands (beyond 2 kHz from the tone) above -80 dB,"
+              " and the boost in effect at the end", w <= -80.0, f"{w:.1f} dB")
+        w, moved = -300.0, True
+        for fs, f, k in sw:
+            y = out(k)[:, 0]
+            w = max(w, db(rms(above(y, fs, 3000)[int(0.5 * fs):]) / rms(y)))
+            lv = [db(rms(y[int(t * fs):int((t + 0.4) * fs)]) / (0.25 / math.sqrt(2))) for t in (0.5, 1.1, 1.6, 2.1)]
+            want = [-db(abs(analog_gain(LOW, i, 6.0, f))) for i in (0, 1, 2, 0)]
+            moved = moved and all(abs(g - x) < 0.5 for g, x in zip(lv, want))
+        check("M30 switching LOW 60 -> 250 -> 400 -> 60 with BOOST 6 dB under a 100 / 300 Hz tone: energy above 3 kHz under -90 dB", w <= -90.0, f"{w:.1f} dB")
+        check("M30 ... and each position's boost is in effect after the switch", moved)
+        same = all(np.array_equal(inp(k)[int(1.3 * fs):], out(k)[int(1.3 * fs):]) and not np.array_equal(inp(k)[:fs], out(k)[:fs]) for fs, k in back)
+        check("M30 every boost (and the one cut) back to 0 (Harmonics 200 %): 300 ms later the output is the input bit for bit", same)
+        same, click = True, -300.0
+        for fs, k in byp:
+            x, y = inp(k)[:, 0], out(k)[:, 0]
+            same = same and np.array_equal(x[int(1.05 * fs):], y[int(1.05 * fs):]) and not np.array_equal(x[:fs], y[:fs])
+            click = max(click, db(rms(above(y, fs, 3000)[int(0.5 * fs):]) / rms(y)))
+        check("M30 Bypass with every band boosted 6 dB: 50 ms after switching it on the output is the input bit for bit", same)
+        check("M30 ... and the switch makes no click (energy above 3 kHz under -80 dB, 300 Hz tone)", click <= -80.0, f"{click:.1f} dB")
+    analyses.append(go)
+
+
+# ---------------------------------------------------------------- M31 BOOST: float / double, block sizes, stereo
+def m31():
+    fs = 48000
+    cb = dict(low=(1, 6.0, 3.0), mid=(1, 6.0, 3.0), high=(1, 6.0, 3.0))
+    prec = []
+    for r in RATES:
+        x = noise(r, 2.0, 0.1, seed=11)
+        if not IS_AU:
+            prec.append((r, render(f"m31p_{r}_f", x, r, params(**cb)), render(f"m31p_{r}_d", x, r, params(**cb), ("--double",))))
+    x = noise(fs, 2.0, 0.1, seed=12)
+    blocks = [(n, render(f"m31b_{n}", x, fs, params(**cb), ("--block", n))) for n in (512, 1, 17, 4096)]
+    blocks.append(("random 1-512", render("m31b_random", x, fs, params(**cb), ("--block", 512, "--random"))))
+    two = np.stack([sine(fs, 700, 2.0, 0.25), sine(fs, 250, 2.0, 0.2)], axis=1)
+    par0 = params(harm=0.0, **cb)
+    k_two, k_l, k_r = render("m31s_two", two, fs, par0), render("m31s_l", two[:, 0], fs, par0), render("m31s_r", two[:, 1], fs, par0)
+    k_st, k_mono = render("m31s_same", np.stack([x, x], axis=1), fs, params(**cb)), render("m31s_mono", x, fs, params(**cb))
+
+    def go():
+        if IS_AU:
+            print("[skip] M31 32-bit against 64-bit processing with BOOST (not offered through the Audio Unit host interface)", flush=True)
+        else:
+            w = max(db(np.max(np.abs(out(a).astype(np.float64) - out(b)))) for r, a, b in prec)
+            ok = all(result(b).get("double") == "1" for r, a, b in prec)
+            check("M31 with BOOST (three bands cut 6 dB, boost 3 dB): 32-bit and 64-bit processing give the same output (under -120 dBFS)",
+                  w <= -120.0 and ok, f"{w:.1f} dBFS")
+        ref = out(blocks[0][1]).astype(np.float64)
+        w = max(db(np.max(np.abs(out(k) - ref))) for n, k in blocks[1:])
+        check("M31 with BOOST: host block sizes 1 / 17 / 4096 / random against 512, difference under -120 dBFS", w <= -120.0, f"{w:.1f} dBFS")
+        w = max(db(np.max(np.abs(out(k_two)[:, 0] - out(k_l)[:, 0]))), db(np.max(np.abs(out(k_two)[:, 1] - out(k_r)[:, 0]))))
+        check("M31 with BOOST: different signals left and right = each processed alone", w <= -120.0, f"{w:.1f} dBFS")
+        w = max(db(np.max(np.abs(out(k_st)[:, c] - out(k_mono)[:, 0]))) for c in (0, 1))
+        check("M31 with BOOST: mono bus = one channel of the same signal in stereo", w <= -120.0, f"{w:.1f} dBFS")
+    analyses.append(go)
+
+
+for t in (m1, m2_to_m5, m6_m10, m_model, m8, m8b, m9_m15, m11, m12, m13_m14, m17_m18_m20_m21, m19_to_m27, m24_m25, m28, m29, m30, m31):
     t()
 print(f"rendering {len(jobs)} signals ...", flush=True)
 if run_batch():
@@ -885,6 +1124,14 @@ if run_batch():
         if best >= 50.0:
             break
     check("M16 speed: stereo 48 kHz, three bands at 6 dB, block 512: at least 50x real time", best >= 50.0, f"{best:.0f}x")
+    best = 0.0
+    for attempt in range(3):
+        r = run_single([os.path.join(WORK, "m16_in.wav"), os.path.join(WORK, "m16b_out.wav"),
+                        *params(low=(1, 6.0, 3.0), mid=(1, 6.0, 3.0), high=(1, 6.0, 3.0)), "--block", "512"])
+        best = max(best, float(r.get("xrt", 0.0)))
+        if best >= 50.0:
+            break
+    check("M16 speed with BOOST: the same, every band also boosted 3 dB: at least 50x real time", best >= 50.0, f"{best:.0f}x")
 
     r = run_single([os.path.join(WORK, "m16_in.wav"), os.path.join(WORK, "m16_out.wav"), "--editor"])
     check("the plug-in's own editor opens in a host window, runs with audio and closes", "latency" in r)

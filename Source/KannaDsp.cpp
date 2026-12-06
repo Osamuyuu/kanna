@@ -9,9 +9,9 @@ namespace
     constexpr double kBellQ = 0.7;
     constexpr double kButterQ = 0.70710678118654752;
 
-    constexpr double kCutRampS = 0.030;       // a change of cut is a 30 ms ramp in dB
+    constexpr double kCutRampS = 0.030;       // a change of cut or boost is a 30 ms ramp in dB
     constexpr double kFadeS = 0.030;          // a change of frequency is a 30 ms cross-fade
-    constexpr double kSkipS = 0.050;          // a band at 0 dB for this long is taken out of the path
+    constexpr double kSkipS = 0.050;          // a cut or boost at 0 dB for this long is taken out of the path
     constexpr double kIdleS = 0.100;          // all bands out for this long: the harmonics branch stops
     constexpr double kSmoothS = 0.020;        // Harmonics, Output, Bypass
     constexpr double kMeterS = 0.100;
@@ -75,14 +75,20 @@ void Engine::prepare (double sampleRate, int numChannels, int maxBlockSize)
 
 void Engine::reset (const EngineParams& p)
 {
+    // at 0 dB a cut or boost is out of the path from the first sample
+    auto start = [] (Amount& a, double value, double maxDb)
+    {
+        a.cur = a.target = juce::jlimit (0.0, maxDb, value);
+        a.step = 0.0;
+        a.rampLeft = 0;
+        a.zeroRun = 0;
+        a.skipped = a.cur == 0.0;
+    };
     for (int b = 0; b < kNumBands; ++b)
     {
         auto& bd = bands[b];
-        bd.cutCur = bd.cutTarget = juce::jlimit (0.0, (double) kCutMaxDb, p.cutDb[b]);
-        bd.cutStep = 0.0;
-        bd.rampLeft = 0;
-        bd.zeroRun = 0;
-        bd.skipped = bd.cutCur == 0.0;      // no cut: out of the path from the first sample
+        start (bd.cut, p.cutDb[b], kCutMaxDb);
+        start (bd.boost, p.boostDb[b], kBoostMaxDb);
         bd.active = 0;
         bd.fading = false;
         bd.fadePos = 0;
@@ -91,7 +97,7 @@ void Engine::reset (const EngineParams& p)
         configureSlot (b, bd.slot[1], bd.wanted);
     }
     resetBranch();
-    branchIdle = bands[Low].skipped && bands[Mid].skipped && bands[High].skipped;
+    branchIdle = bands[Low].cut.skipped && bands[Mid].cut.skipped && bands[High].cut.skipped;
     idleRun = 0;
 
     sHarm.setCurrentAndTargetValue (p.harm);
@@ -159,10 +165,12 @@ void Engine::configureSlot (int band, Slot& s, int freqIndex) noexcept
     s.postHp = rbj (1.5 * fSrc, fsShaper, kButterQ, 0);
 
     clearSlotEq (s);
+    clearSlotBoost (s);
     for (int c = 0; c < kMaxChannels; ++c)
         for (auto& st : s.postState[c])
             st = BiquadState();
-    setSlotCut (s, bands[band].cutCur);
+    setSlotCut (s, bands[band].cut.cur);
+    setSlotBoost (s, bands[band].boost.cur);
 }
 
 void Engine::clearSlotEq (Slot& s) noexcept
@@ -175,11 +183,33 @@ void Engine::clearSlotEq (Slot& s) noexcept
     }
 }
 
+void Engine::clearSlotBoost (Slot& s) noexcept
+{
+    for (int c = 0; c < kMaxChannels; ++c)
+        s.bic1[c] = s.bic2[c] = 0.0;
+}
+
+// First-order shelf whose gain at the Nyquist frequency is the analogue filter's: half the cut (in dB) at the named
+// frequency, the full cut far beyond it. (b0 + b1 z^-1) / (1 + a1 z^-1)
+void Engine::shelfCut (const Slot& s, double cutDb, double& b0, double& b1, double& a1) const noexcept
+{
+    const double G = std::pow (10.0, -cutDb / 20.0);
+    const double gs = s.lowShelf ? 1.0 / G : G;      // a low shelf is G times the high shelf of 1/G
+    const double xN = fs / (2.0 * s.fc), x2 = xN * xN;
+    const double t = s.g * std::sqrt (gs * (x2 - 1.0) / (x2 + gs));
+    const double gN = std::sqrt ((gs * gs * x2 + gs) / (x2 + gs));
+    const double scale = s.lowShelf ? G : 1.0;
+    b0 = scale * (t + gN) / (t + 1.0);
+    b1 = scale * (t - gN) / (t + 1.0);
+    a1 = (t - 1.0) / (t + 1.0);
+}
+
 void Engine::setSlotCut (Slot& s, double cutDb) noexcept
 {
     if (! s.shelf)
     {
-        // bell: state variable filter (trapezoidal integrators), Q 0.7, gain -cutDb at the centre
+        // bell: state variable filter (trapezoidal integrators), Q 0.7, gain -cutDb at the centre.
+        // out = in + m v1 (v1 = the band-pass): (s^2 + (k + m) s + 1) / (s^2 + k s + 1)
         const double a = std::pow (10.0, -cutDb / 40.0);
         const double k = 1.0 / (kBellQ * a);
         s.a1 = 1.0 / (1.0 + s.g * (s.g + k));
@@ -188,17 +218,33 @@ void Engine::setSlotCut (Slot& s, double cutDb) noexcept
         s.m = k * (a * a - 1.0);
         return;
     }
-    // first-order shelf whose gain at the Nyquist frequency is the analogue filter's: half the cut (in dB)
-    // at the named frequency, the full cut far beyond it
-    const double G = std::pow (10.0, -cutDb / 20.0);
-    const double gs = s.lowShelf ? 1.0 / G : G;      // a low shelf is G times the high shelf of 1/G
-    const double xN = fs / (2.0 * s.fc), x2 = xN * xN;
-    const double t = s.g * std::sqrt (gs * (x2 - 1.0) / (x2 + gs));
-    const double gN = std::sqrt ((gs * gs * x2 + gs) / (x2 + gs));
-    const double scale = s.lowShelf ? G : 1.0;
-    s.b0 = scale * (t + gN) / (t + 1.0);
-    s.b1 = scale * (t - gN) / (t + 1.0);
-    s.sa1 = (t - 1.0) / (t + 1.0);
+    shelfCut (s, cutDb, s.b0, s.b1, s.sa1);
+}
+
+// The boost is the cut of the same amount turned upside down: its transfer function with numerator and denominator
+// swapped. The cut is minimum phase (its zeros are inside the unit circle), so the boost is stable, its curve in dB
+// is the cut's mirrored, and a boost and a cut of the same amount give back the input.
+void Engine::setSlotBoost (Slot& s, double boostDb) noexcept
+{
+    if (! s.shelf)
+    {
+        // the cut (s^2 + (k + m) s + 1) / (s^2 + k s + 1) upside down: the same filter with damping k + m and mix -m
+        const double a = std::pow (10.0, -boostDb / 40.0);
+        const double k = 1.0 / (kBellQ * a);
+        const double m = k * (a * a - 1.0);
+        const double kb = k + m;
+        s.ba1 = 1.0 / (1.0 + s.g * (s.g + kb));
+        s.ba2 = s.g * s.ba1;
+        s.ba3 = s.g * s.ba2;
+        s.bm = -m;
+        return;
+    }
+    // the cut (b0 + b1 z^-1) / (1 + a1 z^-1) upside down: (1 + a1 z^-1) / (b0 + b1 z^-1), divided through by b0
+    double b0, b1, a1;
+    shelfCut (s, boostDb, b0, b1, a1);
+    s.bb0 = 1.0 / b0;
+    s.bb1 = a1 / b0;
+    s.bsa1 = b1 / b0;
 }
 
 void Engine::startFade (Band& bd, int band, int freqIndex) noexcept
@@ -214,18 +260,13 @@ void Engine::setParams (const EngineParams& p)
     for (int b = 0; b < kNumBands; ++b)
     {
         auto& bd = bands[b];
-        const double cut = juce::jlimit (0.0, (double) kCutMaxDb, p.cutDb[b]);
-        if (cut != bd.cutTarget)
-        {
-            bd.cutTarget = cut;
-            bd.cutStep = (cut - bd.cutCur) / rampLen;
-            bd.rampLeft = rampLen;
-        }
+        setAmount (bd.cut, p.cutDb[b], kCutMaxDb);
+        setAmount (bd.boost, p.boostDb[b], kBoostMaxDb);
 
         bd.wanted = juce::jlimit (0, kNumFreqs[b] - 1, p.freq[b]);
         if (! bd.fading && bd.wanted != bd.slot[bd.active].freqIndex)
         {
-            if (bd.skipped && bd.rampLeft == 0)
+            if (bd.cut.idle() && bd.boost.idle())
                 configureSlot (b, bd.slot[bd.active], bd.wanted);     // nothing to cross-fade: the band is not in the path
             else
                 startFade (bd, b, bd.wanted);
@@ -236,10 +277,44 @@ void Engine::setParams (const EngineParams& p)
     sBypass.setTargetValue (p.bypass ? 1.0 : 0.0);
 }
 
+void Engine::setAmount (Amount& a, double target, double maxDb) noexcept
+{
+    const double v = juce::jlimit (0.0, maxDb, target);
+    if (v != a.target)
+    {
+        a.target = v;
+        a.step = (v - a.cur) / rampLen;
+        a.rampLeft = rampLen;
+    }
+}
+
+// One sample of a cut or boost amount. 1: it moved (its filters need new coefficients); 2: it has been at 0 dB for
+// long enough and is now out of the path (its filters are to be emptied); 0: nothing changed.
+int Engine::stepAmount (Amount& a, double maxDb) noexcept
+{
+    if (a.rampLeft > 0)
+    {
+        a.cur += a.step;
+        if (--a.rampLeft == 0)
+            a.cur = a.target;
+        a.cur = juce::jlimit (0.0, maxDb, a.cur);
+        a.skipped = false;
+        a.zeroRun = 0;
+        return 1;
+    }
+    if (a.cur == 0.0 && ! a.skipped && ++a.zeroRun >= skipLen)
+    {
+        a.skipped = true;
+        a.zeroRun = 0;
+        return 2;
+    }
+    return 0;
+}
+
 bool Engine::isTransparent() const noexcept
 {
     for (const auto& bd : bands)
-        if (! bd.skipped || bd.rampLeft > 0 || bd.fading)
+        if (! bd.cut.idle() || ! bd.boost.idle() || bd.fading)
             return false;
     return branchIdle && ! sOut.isSmoothing() && sOut.getTargetValue() == 1.0 && ! sBypass.isSmoothing();
 }
@@ -324,9 +399,10 @@ void Engine::process (double* const* io, int numSamples) noexcept
 
 void Engine::processSegment (double* const* io, int n) noexcept
 {
+    // the harmonics come from the cuts only
     bool running = false;
     for (const auto& bd : bands)
-        running = running || ! bd.skipped || bd.rampLeft > 0;
+        running = running || ! bd.cut.idle();
     if (running)
     {
         branchIdle = false;
@@ -391,7 +467,7 @@ void Engine::processSegment (double* const* io, int n) noexcept
         meter (msHarm[b], accBand[b] * og2, n);
     meter (msHarmTotal, accTotal * og2, n);
 
-    if (bands[Low].skipped && bands[Mid].skipped && bands[High].skipped)
+    if (bands[Low].cut.skipped && bands[Mid].cut.skipped && bands[High].cut.skipped)
     {
         idleRun += n;
         if (idleRun >= idleLen)
@@ -407,8 +483,8 @@ void Engine::processSegment (double* const* io, int n) noexcept
 }
 
 //==============================================================================
-/*  One band at the host rate: the EQ in place on io, and the band's material (what goes to the waveshaper)
-    into the material buffer. */
+/*  One band at the host rate: the EQ (cut, then boost) in place on io, and the band's material (what goes to the
+    waveshaper, made from what the cut removed) into the material buffer. */
 void Engine::processBand (int band, double* const* io, int n) noexcept
 {
     auto& bd = bands[band];
@@ -416,7 +492,7 @@ void Engine::processBand (int band, double* const* io, int n) noexcept
     for (int c = 0; c < nCh; ++c)
         mat[c] = material.getWritePointer (band * nCh + c);
 
-    if (bd.skipped && bd.rampLeft == 0)
+    if (bd.cut.idle() && bd.boost.idle())
     {
         for (int c = 0; c < nCh; ++c)
             std::fill (mat[c], mat[c] + n, 0.0f);
@@ -453,30 +529,54 @@ void Engine::processBand (int band, double* const* io, int n) noexcept
             pre = kMaterialGain * st[1].tick (s.matB, st[0].tick (s.matA, removed));
     };
 
+    // one slot, one channel, one sample of the boost, which comes after the cut
+    auto boost = [] (Slot& s, int c, double in) noexcept
+    {
+        if (s.shelf)
+        {
+            const double out = s.bb0 * in + s.bic1[c];
+            s.bic1[c] = s.bb1 * in - s.bsa1 * out;
+            return out;
+        }
+        const double v3 = in - s.bic2[c];
+        const double v1 = s.ba1 * s.bic1[c] + s.ba2 * v3;
+        const double v2 = s.bic2[c] + s.ba2 * s.bic1[c] + s.ba3 * v3;
+        s.bic1[c] = 2.0 * v1 - s.bic1[c];
+        s.bic2[c] = 2.0 * v2 - s.bic2[c];
+        return in + s.bm * v1;
+    };
+
     for (int i = 0; i < n; ++i)
     {
-        if (bd.rampLeft > 0)
+        const int cutMoved = stepAmount (bd.cut, kCutMaxDb);
+        if (cutMoved == 1)
         {
-            bd.cutCur += bd.cutStep;
-            if (--bd.rampLeft == 0)
-                bd.cutCur = bd.cutTarget;
-            bd.cutCur = juce::jlimit (0.0, (double) kCutMaxDb, bd.cutCur);
-            setSlotCut (sa, bd.cutCur);
+            setSlotCut (sa, bd.cut.cur);
             if (bd.fading)
-                setSlotCut (sb, bd.cutCur);
-            bd.skipped = false;
-            bd.zeroRun = 0;
+                setSlotCut (sb, bd.cut.cur);
         }
-        else if (bd.cutCur == 0.0 && ! bd.skipped && ++bd.zeroRun >= skipLen)
+        else if (cutMoved == 2)
         {
-            // at 0 dB for a while: out of the path (output = input exactly), filters emptied
-            bd.skipped = true;
-            bd.zeroRun = 0;
+            // the cut at 0 dB for a while: out of the path (its output = its input exactly), filters emptied
             clearSlotEq (sa);
             clearSlotEq (sb);
             bd.envC = bd.envD = bd.gate = 0.0;
         }
-        if (bd.skipped)
+        const int boostMoved = stepAmount (bd.boost, kBoostMaxDb);
+        if (boostMoved == 1)
+        {
+            setSlotBoost (sa, bd.boost.cur);
+            if (bd.fading)
+                setSlotBoost (sb, bd.boost.cur);
+        }
+        else if (boostMoved == 2)
+        {
+            clearSlotBoost (sa);
+            clearSlotBoost (sb);
+        }
+        const bool boosting = ! bd.boost.skipped;
+
+        if (bd.cut.skipped && ! boosting)
         {
             for (int c = 0; c < nCh; ++c)
                 mat[c][i] = 0.0f;
@@ -487,16 +587,38 @@ void Engine::processBand (int band, double* const* io, int n) noexcept
         if (bd.fading)
             xf = 0.5 - 0.5 * std::cos (kPi * (double) (bd.fadePos + i + 1) / (double) fadeLen);
 
+        if (bd.cut.skipped)
+        {
+            // nothing cut, so nothing removed and no material: the boost alone
+            for (int c = 0; c < nCh; ++c)
+            {
+                const double in = io[c][i];
+                double out = boost (sa, c, in);
+                if (bd.fading)
+                {
+                    const double outB = boost (sb, c, in);
+                    out += (outB - out) * xf;
+                }
+                io[c][i] = out;
+                mat[c][i] = 0.0f;
+            }
+            continue;
+        }
+
         double pre[kMaxChannels], removed[kMaxChannels];
         for (int c = 0; c < nCh; ++c)
         {
             const double in = io[c][i];
             double out, d, p;
             tick (sa, c, in, out, d, p);
+            if (boosting)
+                out = boost (sa, c, out);
             if (bd.fading)
             {
                 double outB, dB, pB;
                 tick (sb, c, in, outB, dB, pB);
+                if (boosting)
+                    outB = boost (sb, c, outB);
                 out += (outB - out) * xf;
                 d += (dB - d) * xf;
                 p += (pB - p) * xf;

@@ -15,6 +15,15 @@ namespace
         return r;
     }
 
+    // the Boost knob has the Cut knob's taper over half the range: 2 dB of boost sits where 4 dB of cut does, and
+    // every boost sits where twice that cut does (x = 6 n^1.585 against 12 n^1.585)
+    Range boostRange()
+    {
+        Range r (0.0f, kBoostMaxDb, 0.01f);
+        r.setSkewForCentre (kBoostCentreDb);
+        return r;
+    }
+
     float numberIn (const juce::String& s) { return s.retainCharacters ("-0123456789.").getFloatValue(); }
 
     // a cut is shown as a negative level ("-3.5 dB"); typed values are taken as the amount, with or without the sign
@@ -26,6 +35,19 @@ namespace
             {
                 const auto t = juce::String (std::abs (v), 1);
                 return (t == "0.0" ? t : "-" + t) + " dB";
+            })
+            .withValueFromStringFunction ([] (const juce::String& s) { return std::abs (numberIn (s)); });
+    }
+
+    // a boost is shown with its sign ("+3.5 dB"); typed values are taken as the amount too, with or without a sign
+    FloatAttr boostAttr()
+    {
+        return FloatAttr()
+            .withLabel ("dB")
+            .withStringFromValueFunction ([] (float v, int)
+            {
+                const auto t = juce::String (std::abs (v), 1);
+                return (t == "0.0" ? t : "+" + t) + " dB";
             })
             .withValueFromStringFunction ([] (const juce::String& s) { return std::abs (numberIn (s)); });
     }
@@ -54,14 +76,21 @@ namespace
             .withValueFromStringFunction ([] (const juce::String& s) { return numberIn (s); });
     }
 
-    // version hint 1 = the parameters of Kanna 1.0 (later additions get 2, 3 ...: keeps the Audio Unit parameter order)
-    juce::ParameterID id (const juce::String& s) { return { s, 1 }; }
+    // version hint 1 = the parameters of Kanna 1.0, 2 = those added in 1.1 (later additions get 3, 4 ...): an Audio
+    // Unit lists its parameters by version hint, so the earlier ones keep their places
+    juce::ParameterID id (const juce::String& s, int versionHint = 1) { return { s, versionHint }; }
 }
 
 float cutToProportion (float cutDb) noexcept
 {
     static const Range r = cutRange();
     return r.convertTo0to1 (juce::jlimit (0.0f, kCutMaxDb, cutDb));
+}
+
+float boostToProportion (float boostDb) noexcept
+{
+    static const Range r = boostRange();
+    return r.convertTo0to1 (juce::jlimit (0.0f, kBoostMaxDb, boostDb));
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
@@ -79,6 +108,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     l.add (std::make_unique<Float> (id (pid::harm), "Harmonics", Range (0.0f, kHarmMax, 0.1f), 100.0f, harmAttr()));
     l.add (std::make_unique<Float> (id (pid::output), "Output", Range (-kOutputRange, kOutputRange, 0.01f), 0.0f, outputAttr()));
     l.add (std::make_unique<juce::AudioParameterBool> (id (pid::bypass), "Bypass", false));
+    // Kanna 1.1: after everything of 1.0, whose order, IDs and ranges stay as they were
+    l.add (std::make_unique<Float> (id (pid::lowBoost, 2), "Low Boost Amount", boostRange(), 0.0f, boostAttr()));
+    l.add (std::make_unique<Float> (id (pid::midBoost, 2), "Mid Boost Amount", boostRange(), 0.0f, boostAttr()));
+    l.add (std::make_unique<Float> (id (pid::highBoost, 2), "High Boost Amount", boostRange(), 0.0f, boostAttr()));
     return l;
 }
 

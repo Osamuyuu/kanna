@@ -13,6 +13,7 @@ KannaAudioProcessor::KannaAudioProcessor()
     {
         rawFreq[b] = apvts.getRawParameterValue (freqId (b));
         rawCut[b] = apvts.getRawParameterValue (cutId (b));
+        rawBoost[b] = apvts.getRawParameterValue (boostId (b));
         harmDb[b].store (-120.0f);
     }
     rawHarm = apvts.getRawParameterValue (pid::harm);
@@ -34,6 +35,7 @@ EngineParams KannaAudioProcessor::readParams() const noexcept
     {
         p.freq[b] = juce::roundToInt (rawFreq[b]->load());
         p.cutDb[b] = (double) rawCut[b]->load();
+        p.boostDb[b] = (double) rawBoost[b]->load();
     }
     p.harm = (double) rawHarm->load() / 100.0;
     p.outputDb = (double) rawOutput->load();
@@ -113,7 +115,7 @@ void KannaAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
 
     if (engine.isTransparent())
     {
-        // nothing is cut, Output is at 0 dB (or the plug-in is bypassed): the buffer is left alone, bit for bit
+        // nothing is cut or boosted, Output is at 0 dB (or the plug-in is bypassed): the buffer is left alone, bit for bit
         double sum = 0.0;
         for (int c = 0; c < nCh; ++c)
         {

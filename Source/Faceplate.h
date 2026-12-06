@@ -11,13 +11,17 @@ namespace kanna
 /** Where everything on the front panel sits, in logical pixels (the editor scales the whole view). */
 namespace geo
 {
-    constexpr int kWidth = 1080, kHeight = 500, kBodyHeight = 466;      // body + hint bar
     constexpr float kEarWidth = 40.0f;
-
-    constexpr float kModuleLeft = 64.0f, kModuleWidth = 220.0f;        // LOW, MID, HIGH side by side
-    constexpr float kMeterLeft = 724.0f, kMeterRight = 1016.0f;
+    constexpr float kModuleLeft = 64.0f, kModuleWidth = 252.0f;        // LOW, MID, HIGH side by side
+    constexpr float kMeterLeft = kModuleLeft + 3.0f * kModuleWidth;    // the meter section, 292 wide
+    constexpr float kMeterRight = kMeterLeft + 292.0f;
     constexpr float moduleCentre (int band) noexcept { return kModuleLeft + kModuleWidth * ((float) band + 0.5f); }
-    constexpr float kGrooveTop = 80.0f, kGrooveBottom = 452.0f;
+
+    // body + hint bar; both multiples of 4, so every UI scale (75 / 125 / 150 %) comes out in whole pixels
+    constexpr int kWidth = 1176, kHeight = 544, kBodyHeight = 510;
+    static_assert ((float) kWidth == kMeterRight + 24.0f + kEarWidth, "the panel ends 24 px after the meter section, then the ear");
+    static_assert (kWidth % 4 == 0 && kHeight % 4 == 0, "whole pixels at every UI scale");
+    constexpr float kGrooveTop = 80.0f, kGrooveBottom = (float) kBodyHeight - 14.0f;
 
     constexpr float kNameTop = 82.0f, kNameHeight = 26.0f;             // band name row
     constexpr float kGlyphWidth = 28.0f, kGlyphHeight = 16.0f;
@@ -29,22 +33,26 @@ namespace geo
     constexpr float kValueTop = 290.0f, kValueWidth = 100.0f, kValueHeight = 26.0f;
     constexpr float kCutCaptionTop = 318.0f, kCutCaptionHeight = 16.0f;
 
+    // the row under it: the frequency selector on the left, BOOST on the right (offsets from the module's centre)
+    constexpr float kSelectorDx = -56.0f, kBoostDx = 58.0f;
     constexpr float kSelectorY = 402.0f, kSelectorRadius = 28.0f, kSelectorNumberRadius = 58.0f, kSelectorDotRadius = 40.0f;
     constexpr float kCaptionTop = 436.0f, kCaptionHeight = 18.0f;
+    constexpr float kBoostY = kSelectorY, kBoostRadius = 30.0f;        // BOOST: a knob like HARMONICS / OUTPUT
+    constexpr float kBoostValueTop = kBoostY + 50.0f, kBoostCaptionTop = kBoostY + 78.0f;
 
-    constexpr float kMeterX = 744.0f, kMeterY = 84.0f, kMeterW = 252.0f, kMeterH = 140.0f;   // needle meter window
-    constexpr float kPivotX = 870.0f, kPivotY = 236.0f, kNeedleLength = 124.0f, kPivotCover = 30.0f;
+    constexpr float kMeterX = kMeterLeft + 20.0f, kMeterY = 84.0f, kMeterW = 252.0f, kMeterH = 140.0f;   // needle meter window
+    constexpr float kPivotX = kMeterX + 0.5f * kMeterW, kPivotY = 236.0f, kNeedleLength = 124.0f, kPivotCover = 30.0f;
     constexpr float kArcRadius = 118.0f, kDbNumberRadius = 138.0f, kPctArcRadius = 100.0f, kPctNumberRadius = 80.0f;
     constexpr float kNeedleMinDeg = -48.0f, kNeedleMaxDeg = 48.0f;
     constexpr float kMeterMinDb = -60.0f, kMeterMaxDb = -20.0f, kMeterHotDb = -26.0f;
 
-    constexpr float kHarmX = 800.0f, kOutputX = 940.0f, kSmallKnobY = 300.0f, kSmallKnobRadius = 30.0f;
+    constexpr float kHarmX = kMeterLeft + 76.0f, kOutputX = kMeterLeft + 216.0f, kSmallKnobY = 316.0f, kSmallKnobRadius = 30.0f;
     constexpr float kSmallTickIn = 36.0f, kSmallTickOut = 43.0f, kSmallNumberRadius = 56.0f;
-    constexpr float kSmallValueTop = 350.0f, kSmallValueWidth = 92.0f, kSmallValueHeight = 24.0f;
-    constexpr float kSmallCaptionTop = 378.0f, kSmallCaptionHeight = 18.0f;
-    constexpr float kLeverX = 870.0f, kLeverY = 428.0f;
+    constexpr float kSmallValueTop = kSmallKnobY + 50.0f, kSmallValueWidth = 92.0f, kSmallValueHeight = 24.0f;
+    constexpr float kSmallCaptionTop = kSmallKnobY + 78.0f, kSmallCaptionHeight = 18.0f;
+    constexpr float kLeverX = kPivotX, kLeverY = 460.0f;
 
-    constexpr float kHintTop = 466.0f, kVersionWidth = 180.0f;
+    constexpr float kHintTop = (float) kBodyHeight, kVersionWidth = 180.0f;
 }
 
 /** Angle of a selector position, in degrees from 12 o'clock: -45 / 0 / +45 (three) or -35 / +35 (two). */
@@ -55,9 +63,13 @@ constexpr float selectorAngleDeg (int numPositions, int index) noexcept
 
 /** Angle (radians, clockwise from 12 o'clock) of a cut on the CUT knob's scale. */
 float cutAngle (float cutDb) noexcept;
+/** Angle of a boost on the BOOST knob's scale: the same as twice that cut on the CUT scale. */
+float boostAngle (float boostDb) noexcept;
 
 /** The dB values with a number on the CUT scale. */
 constexpr int kCutNumbers[] = { 0, 1, 2, 3, 4, 6, 8, 10, 12 };
+/** The BOOST scale: a line every half dB, a number every dB (0 ... 6). */
+constexpr int kBoostNumbers[] = { 0, 1, 2, 3, 4, 5, 6 };
 
 /** Text of each selector position as engraved. */
 juce::String selectorText (int band, int index);
@@ -74,11 +86,13 @@ juce::Rectangle<float> glyphBounds (int band);
 /** The curve drawn next to a band's name: 0 = low shelf, 1 = bell, 2 = high shelf (all cutting). */
 juce::Path curveGlyph (int kind, juce::Rectangle<float> box);
 
-/** One piece of lettering on the panel and the room it has (for the UI test: nothing is squeezed or cut off). */
+/** One piece of lettering on the panel and the room it has (for the UI test: nothing is squeezed, cut off or
+    covered). 'ink' is where the text itself is: its width, the font's height, placed in its box as drawn. */
 struct EngraveRecord
 {
     juce::String text;
     float neededWidth = 0.0f, boxWidth = 0.0f, fontHeight = 0.0f;
+    juce::Rectangle<float> ink;
 };
 std::vector<EngraveRecord>& engraveLog();
 

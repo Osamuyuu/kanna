@@ -17,7 +17,9 @@ MainView::Module::Module (KannaAudioProcessor& p, int band, EditHooks& h)
     : cut (p.apvts, cutId (band), geo::kCutRadius, h),
       value (p.apvts, cutId (band), h),
       selector (p.apvts, band, h),
-      glyph (p.apvts, band)
+      glyph (p.apvts, band),
+      boost (p.apvts, boostId (band), geo::kBoostRadius, h),
+      boostValue (p.apvts, boostId (band), h)
 {
 }
 
@@ -50,7 +52,7 @@ MainView::MainView (KannaAudioProcessor& p)
     for (int b = 0; b < kNumBands; ++b)
     {
         auto& m = module (b);
-        for (auto* c : std::initializer_list<juce::Component*> { &m.glyph, &m.lamp, &m.cut, &m.value, &m.selector })
+        for (auto* c : std::initializer_list<juce::Component*> { &m.glyph, &m.lamp, &m.cut, &m.value, &m.selector, &m.boost, &m.boostValue })
             addAndMakeVisible (c);
     }
     for (auto* c : std::initializer_list<juce::Component*> { &meter, &harmKnob, &outputKnob, &harmValue, &outputValue, &lever,
@@ -96,18 +98,25 @@ MainView::MainView (KannaAudioProcessor& p)
     // the number under a knob is not the knob: a double-click on it opens it for typing
     const auto typeHint = ko (u8" — 숫자 칸. 더블클릭하면 값을 직접 입력합니다 (Enter = 적용, Esc = 취소)");
     const juce::String selHint[kNumBands] = {
-        ko (u8"LOW 주파수 — 60 Hz(쉘빙) / 250 / 400 Hz. 숫자를 누르거나 노브를 눌러 넘깁니다"),
-        ko (u8"MID 주파수 — 500 / 700 Hz / 1.2 kHz. 숫자를 누르거나 노브를 눌러 넘깁니다"),
-        ko (u8"HIGH 주파수 — 5 kHz / 10 kHz 쉘빙") };
+        ko (u8"LOW 주파수 (CUT·BOOST 공통) — 60 Hz(쉘빙) / 250 / 400 Hz. 숫자를 누르거나 노브를 눌러 넘깁니다"),
+        ko (u8"MID 주파수 (CUT·BOOST 공통) — 500 / 700 Hz / 1.2 kHz. 숫자를 누르거나 노브를 눌러 넘깁니다"),
+        ko (u8"HIGH 주파수 (CUT·BOOST 공통) — 5 kHz / 10 kHz 쉘빙") };
+    const juce::String boostHint[kNumBands] = {
+        ko (u8"LOW BOOST — 고른 주파수를 올리는 양 (0 ~ 6 dB). 올리는 쪽은 배음을 만들지 않습니다") + fine,
+        ko (u8"MID BOOST — 고른 주파수를 올리는 양 (0 ~ 6 dB). 올리는 쪽은 배음을 만들지 않습니다") + fine,
+        ko (u8"HIGH BOOST — 고른 주파수 위를 올리는 양 (0 ~ 6 dB). 올리는 쪽은 배음을 만들지 않습니다") + fine };
     for (int b = 0; b < kNumBands; ++b)
     {
         auto& m = module (b);
+        const juce::String name (b == Low ? "LOW" : b == Mid ? "MID" : "HIGH");
         setHint (m.cut, cutHint[b]);
-        setHint (m.value, juce::String (b == Low ? "LOW" : b == Mid ? "MID" : "HIGH") + " CUT" + typeHint);
+        setHint (m.value, name + " CUT" + typeHint);
         setHint (m.selector, selHint[b]);
         setHint (m.lamp, ko (u8"이 밴드가 만드는 배음의 양. 컷이 0이면 꺼집니다"));
+        setHint (m.boost, boostHint[b]);
+        setHint (m.boostValue, name + " BOOST" + typeHint);
     }
-    const auto harmHint = ko (u8"HARMONICS — 더해지는 배음의 양. 100 % = 기본, 0 % = 컷만 (더블클릭 = 100 %)");
+    const auto harmHint = ko (u8"HARMONICS — 더해지는 배음의 양. 100 % = 기본, 0 % = EQ만 (더블클릭 = 100 %)");
     const auto outHint = ko (u8"OUTPUT — 출력 레벨 (더블클릭 = 0 dB)");
     setHint (harmKnob, harmHint);
     setHint (harmValue, "HARMONICS" + typeHint);
@@ -147,7 +156,9 @@ void MainView::layout()
         m.lamp.setBounds (box (geo::kModuleLeft + geo::kModuleWidth * (float) (b + 1) - geo::kLampInset - 18.0f, geo::kLampY - 18.0f, 36.0f, 36.0f));
         m.cut.setBounds (box (cx - 58.0f, geo::kCutY - 58.0f, 116.0f, 116.0f));
         m.value.setBounds (box (cx - geo::kValueWidth * 0.5f, geo::kValueTop, geo::kValueWidth, geo::kValueHeight));
-        m.selector.setBounds (box (cx - 80.0f, geo::kSelectorY - 68.0f, 160.0f, 100.0f));
+        m.selector.setBounds (box (cx + geo::kSelectorDx - 64.0f, geo::kSelectorY - 68.0f, 128.0f, 100.0f));
+        m.boost.setBounds (box (cx + geo::kBoostDx - 35.0f, geo::kBoostY - 35.0f, 70.0f, 70.0f));
+        m.boostValue.setBounds (box (cx + geo::kBoostDx - geo::kSmallValueWidth * 0.5f, geo::kBoostValueTop, geo::kSmallValueWidth, geo::kSmallValueHeight));
     }
     const auto face = juce::Rectangle<float> (geo::kMeterX, geo::kMeterY, geo::kMeterW, geo::kMeterH).reduced (4.0f);
     meter.setBounds (face.toNearestInt());
@@ -156,9 +167,9 @@ void MainView::layout()
     harmValue.setBounds (box (geo::kHarmX - geo::kSmallValueWidth * 0.5f, geo::kSmallValueTop, geo::kSmallValueWidth, geo::kSmallValueHeight));
     outputValue.setBounds (box (geo::kOutputX - geo::kSmallValueWidth * 0.5f, geo::kSmallValueTop, geo::kSmallValueWidth, geo::kSmallValueHeight));
     lever.setBounds (box (geo::kLeverX - 30.0f, geo::kLeverY - 26.0f, 84.0f, 52.0f));
-    undoButton.setBounds (820, 26, 64, 32);
-    redoButton.setBounds (892, 26, 64, 32);
-    gearButton.setBounds (980, 26, 32, 32);
+    undoButton.setBounds (geo::kWidth - 260, 26, 64, 32);
+    redoButton.setBounds (geo::kWidth - 188, 26, 64, 32);
+    gearButton.setBounds (geo::kWidth - 100, 26, 32, 32);
     hintLabel.setBounds (box (16.0f, geo::kHintTop, (float) geo::kWidth - 16.0f - geo::kVersionWidth - 12.0f, (float) geo::kHeight - geo::kHintTop));
     versionLabel.setBounds (box ((float) geo::kWidth - geo::kVersionWidth - 12.0f, geo::kHintTop, geo::kVersionWidth, (float) geo::kHeight - geo::kHintTop));
 }
@@ -177,7 +188,7 @@ void MainView::applyTheme()
     if (auto* lf = dynamic_cast<KannaLookAndFeel*> (&getLookAndFeel()))
         lf->applyPalette (p);
     sendLookAndFeelChange();
-    for (auto* v : { &low.value, &mid.value, &high.value, &harmValue, &outputValue })
+    for (auto* v : { &low.value, &mid.value, &high.value, &low.boostValue, &mid.boostValue, &high.boostValue, &harmValue, &outputValue })
         v->applyThemeColours();
     hintLabel.setColour (juce::Label::textColourId, p.barText);
     versionLabel.setColour (juce::Label::textColourId, p.barText.withAlpha (0.75f));

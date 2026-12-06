@@ -320,7 +320,7 @@ int main (int argc, char* argv[])
         check1 ("first open: Sakura theme", currentTheme() == ThemeId::Sakura);
         check1 ("first open: Undo and Redo greyed out", ! view->undoButton.isEnabled() && ! view->redoButton.isEnabled());
         check1 ("first open: default hint in the hint bar", view->hintLabel.getText() == MainView::defaultHint());
-        check1 ("version in the hint bar", view->versionLabel.getText() == "Kanna 1.0.0");
+        check1 ("version in the hint bar", view->versionLabel.getText() == "Kanna 1.1.0");
         for (int b = 0; b < kNumBands; ++b)
             check ("first open: lamp " + String (b) + " off", view->module (b).lamp.getBrightness(), 0.0f, 0.0f);
     }
@@ -378,6 +378,116 @@ int main (int argc, char* argv[])
         for (int k = 0; k < 9; ++k)
             worst = jmax (worst, std::abs (deg (cutAngle ((float) kCutNumbers[k])) - start - want[k]));
         check ("U4 the nine engraved numbers sit at the taper's angles (worst error, deg)", worst, 0.0f, 0.5f);
+        settle();
+    }
+
+    // ================================================================ U15 the BOOST knob and its scale (as the CUT knob)
+    {
+        const float start = 225.0f;
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            auto& m = view->module (b);
+            const auto& id = boostId (b);
+            const String name (b == Low ? "LOW" : b == Mid ? "MID" : "HIGH");
+            setP (id, 0.0f);   settle();
+            check ("U15 " + name + " BOOST 0 dB: pointer at 7 o'clock (deg)", deg (m.boost.getPointerAngle()), start, 0.5f);
+            check1 ("  shown as 0.0 dB", m.boostValue.getText() == "0.0 dB");
+            setP (id, 6.0f);   settle();
+            check ("U15 " + name + " BOOST 6 dB: pointer at 5 o'clock (deg)", deg (m.boost.getPointerAngle()), start + 270.0f, 0.5f);
+            setP (id, 2.0f);   settle();
+            check ("U15 " + name + " BOOST 2 dB: pointer at 12 o'clock (deg)", deg (m.boost.getPointerAngle()), 360.0f, 0.5f);
+            check1 ("  shown as +2.0 dB", m.boostValue.getText() == "+2.0 dB");
+            doubleClickRaw (m.boost, centreOf (m.boost));
+            check ("U15 " + name + " BOOST double-click = 0 dB", get (id), 0.0f, 0.0f);
+        }
+        auto& m = view->low;
+        typeInto (m.boostValue, "3.5");
+        check ("U15 typed 3.5 = 3.5 dB of boost", get (pid::lowBoost), 3.5f, 0.001f);
+        check1 ("U15 ... shown as +3.5 dB", m.boostValue.getText() == "+3.5 dB");
+        typeInto (m.boostValue, "+2");
+        check ("U15 typed +2 = 2 dB", get (pid::lowBoost), 2.0f, 0.001f);
+        typeInto (m.boostValue, "-1.5");
+        check ("U15 typed -1.5 = 1.5 dB (the amount, as in the CUT box)", get (pid::lowBoost), 1.5f, 0.001f);
+        typeInto (m.boostValue, "9");
+        check ("U15 typed 9 = the top, 6 dB", get (pid::lowBoost), 6.0f, 0.0f);
+        check1 ("U15 ... shown as +6.0 dB", m.boostValue.getText() == "+6.0 dB");
+        typeInto (m.boostValue, "2.5 dB");
+        for (const char* junk : { "", "abc", "-", "dB" })
+        {
+            typeInto (m.boostValue, junk);
+            check ("U15 typed \"" + String (junk) + "\" into BOOST: still 2.5 dB", get (pid::lowBoost), 2.5f, 0.001f);
+        }
+        check1 ("U15 ... and the box shows +2.5 dB again", m.boostValue.getText() == "+2.5 dB");
+        typeInto (m.boostValue, "0");
+        check1 ("U15 0 dB is shown as 0.0 dB", m.boostValue.getText() == "0.0 dB");
+
+        // the scale: a line every half dB where the CUT scale has twice that cut, numbers 0 ... 6 around the knob
+        float worst = 0.0f;
+        for (int half = 0; half <= 12; ++half)
+            worst = jmax (worst, std::abs (deg (boostAngle (0.5f * (float) half)) - deg (cutAngle ((float) half))));
+        check ("U15 the BOOST scale: each half dB at the angle of twice that cut on the CUT scale (worst error, deg)", worst, 0.0f, 0.01f);
+        const float want[] = { 0.0f, 87.2f, 135.0f, 174.4f, 209.0f, 240.7f, 270.0f };
+        worst = 0.0f;
+        for (int k = 0; k < 7; ++k)
+            worst = jmax (worst, std::abs (deg (boostAngle ((float) kBoostNumbers[k])) - start - want[k]));
+        check ("U15 the seven BOOST numbers sit at the taper's angles (worst error, deg)", worst, 0.0f, 0.5f);
+        (void) snapshot (*ed);       // draws the panel: its lettering is logged
+        int found = 0, captions = 0;
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            const auto c = view->module (b).boost.getBounds().toFloat().getCentre();
+            const auto box = view->module (b).boostValue.getBounds().toFloat();
+            for (int db : kBoostNumbers)
+                for (const auto& r : engraveLog())
+                    if (r.text == String (db)
+                        && r.ink.getCentre().getDistanceFrom (c + Point<float> (std::sin (boostAngle ((float) db)), -std::cos (boostAngle ((float) db))) * geo::kSmallNumberRadius) < 1.0f)
+                    {
+                        ++found;
+                        break;
+                    }
+            for (const auto& r : engraveLog())
+                if (r.text == "BOOST dB" && std::abs (r.ink.getCentreX() - box.getCentreX()) < 1.0f && r.ink.getY() >= box.getBottom())
+                    ++captions;
+        }
+        check ("U15 the numbers 0 ... 6 are engraved around each BOOST knob (21 of 21)", (float) found, 21.0f, 0.0f);
+        check ("U15 \"BOOST dB\" under each BOOST value box", (float) captions, 3.0f, 0.0f);
+
+        // drag, Ctrl (Mac: Cmd) + drag and a wheel notch turn the BOOST knob as far as they turn the CUT knob
+        auto prop = [] (PointerKnob& k) { return (float) k.valueToProportionOfLength (k.getValue()); };
+        auto turn = [&] (PointerKnob& k, const String& id, int how)      // 0 drag, 1 fine drag, 2 wheel notch
+        {
+            auto* q = param (id);
+            q->setValueNotifyingHost (0.25f);
+            settle();
+            const float p0 = prop (k);
+            const auto c = centreOf (k);
+            if (how == 2)
+            {
+                clock += 1000;
+                wheelRaw (k, notch);
+            }
+            else
+            {
+                dragRaw (k, c, c + Point<float> (0.0f, -40.0f),
+                         how == 0 ? left : ModifierKeys (ModifierKeys::leftButtonModifier | ModifierKeys::commandModifier));
+            }
+            return prop (k) - p0;
+        };
+        float moved[2][3];
+        for (int k = 0; k < 2; ++k)
+            for (int how = 0; how < 3; ++how)
+                moved[k][how] = turn (k == 0 ? view->mid.cut : view->mid.boost, k == 0 ? pid::midCut : pid::midBoost, how);
+        say ("    from a quarter of the travel, CUT / BOOST: drag 40 px " + String (moved[0][0], 4) + " / " + String (moved[1][0], 4)
+             + ", Ctrl + drag 40 px " + String (moved[0][1], 4) + " / " + String (moved[1][1], 4)
+             + ", one wheel notch " + String (moved[0][2], 4) + " / " + String (moved[1][2], 4) + " of the travel");
+        check ("U15 a 40 px drag turns BOOST as far as CUT (of the travel)", moved[1][0], moved[0][0], 0.003f);
+        check ("U15 ... 40 / 250 of the travel", moved[1][0], 40.0f / 250.0f, 0.003f);
+        check1 ("U15 Ctrl + drag turns both much less (fine: under a tenth of the plain drag, and not nothing)",
+                moved[0][1] > 0.0f && moved[1][1] > 0.0f && moved[0][1] < 0.1f * moved[0][0] && moved[1][1] < 0.1f * moved[1][0]);
+        check ("U15 one wheel notch turns BOOST as far as CUT", moved[1][2], moved[0][2], 0.003f);
+        setP (pid::midCut, 0.0f);
+        setP (pid::midBoost, 0.0f);
+        setP (pid::lowBoost, 0.0f);
         settle();
     }
 
@@ -670,6 +780,36 @@ int main (int argc, char* argv[])
         press (view->redoButton);
         check ("U12 Redo x3: HIGH CUT back", get (pid::highCut), wheeled, 0.001f);
         check ("U12 Redo x3: HARMONICS back", get (pid::harm), harmWheeled, 0.01f);
+
+        // BOOST: a drag, a typed value, a double-click and a run of wheel steps are one undo step each, as on CUT
+        {
+            auto& bk = view->high.boost;
+            const float cutBefore = get (pid::highCut);
+            dragRaw (bk, centreOf (bk), centreOf (bk) + Point<float> (0.0f, -50.0f), left);
+            const float dragged = get (pid::highBoost);
+            check1 ("U16 a drag up on HIGH BOOST boosts (" + String (dragged, 2) + " dB)", dragged > 0.3f);
+            check1 ("U16 ... Undo lit the moment the drag ends", view->undoButton.isEnabled());
+            typeInto (view->high.boostValue, "4.5");
+            check ("U16 typed 4.5 into HIGH BOOST", get (pid::highBoost), 4.5f, 0.001f);
+            doubleClickRaw (bk, centreOf (bk));
+            check ("U16 double-click HIGH BOOST = 0 dB", get (pid::highBoost), 0.0f, 0.0f);
+            for (int k = 0; k < 3; ++k)
+                wheelRaw (bk, 0.3f);
+            const float bWheeled = get (pid::highBoost);
+            check1 ("U16 three wheel steps on HIGH BOOST (" + String (bWheeled, 2) + " dB)", bWheeled > 0.1f);
+            press (view->undoButton);
+            check ("U16 Undo: the whole wheel run", get (pid::highBoost), 0.0f, 0.0f);
+            press (view->undoButton);
+            check ("U16 Undo: the double-click", get (pid::highBoost), 4.5f, 0.001f);
+            press (view->undoButton);
+            check ("U16 Undo: the typed value", get (pid::highBoost), dragged, 0.001f);
+            press (view->undoButton);
+            check ("U16 Undo: the drag", get (pid::highBoost), 0.0f, 0.0f);
+            check ("U16 ... HIGH CUT untouched all along", get (pid::highCut), cutBefore, 0.001f);
+            for (int k = 0; k < 4; ++k)
+                press (view->redoButton);
+            check ("U16 Redo x4: the wheel run again", get (pid::highBoost), bWheeled, 0.001f);
+        }
         check1 ("U10 every gesture that began has ended (" + String (gestures.begins) + " / " + String (gestures.ends) + ")",
                 gestures.begins > 20 && gestures.begins == gestures.ends);
         settle();
@@ -732,6 +872,14 @@ int main (int argc, char* argv[])
             check ("U11 real mouse: Undo once = after the first drag (each click is its own step)", get (pid::lowCut), first, 0.001f);
             press (view->undoButton);
             check ("U11 real mouse: Undo twice = before both", get (pid::lowCut), 0.0f, 0.0f);
+
+            auto& bk = view->mid.boost;
+            realDrag (bk, centreOf (bk), centreOf (bk) + Point<float> (0.0f, -40.0f));
+            const float boosted = get (pid::midBoost);
+            check1 ("U16 real mouse: a drag up on MID BOOST boosts (" + String (boosted, 2) + " dB)", boosted > 0.3f);
+            check1 ("U16 real mouse: ... Undo lit the moment the button comes up", view->undoButton.isEnabled());
+            press (view->undoButton);
+            check ("U16 real mouse: ... one Undo takes it back", get (pid::midBoost), 0.0f, 0.0f);
 
             auto& s = view->low.selector;
             realClick (s, s.knobCentre(), 2000);
@@ -796,7 +944,11 @@ int main (int argc, char* argv[])
         setP (pid::harm, 60.0f);
         setP (pid::output, -3.0f);
         setP (pid::bypass, 1.0f);
+        setP (pid::midBoost, 2.5f);
         settle();
+        check ("U10 host sets MID BOOST: knob", (float) view->mid.boost.getValue(), 2.5f, 0.01f);
+        check1 ("U10 ... value box", view->mid.boostValue.getText() == "+2.5 dB");
+        setP (pid::midBoost, 0.0f);
         check ("U10 host sets LOW CUT: knob", (float) view->low.cut.getValue(), 7.5f, 0.01f);
         check1 ("U10 ... value box", view->low.value.getText() == "-7.5 dB");
         check ("U10 host sets MID 1.2k: selector", (float) view->mid.selector.getIndex(), 2.0f, 0.0f);
@@ -831,6 +983,18 @@ int main (int argc, char* argv[])
                 view->hintFor (&view->low.cut).contains (ko (u8"더블클릭 = 0")) && view->hintFor (&view->harmKnob).contains (ko (u8"더블클릭 = 100 %"))
                     && view->hintFor (&view->outputKnob).contains (ko (u8"더블클릭 = 0 dB")));
         check1 ("U13 hint: HIGH CUT tells where its harmonics come from", view->hintFor (&view->high.cut).contains (ko (u8"바로 아래 소리")));
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            const String name (b == Low ? "LOW" : b == Mid ? "MID" : "HIGH");
+            const auto k = view->hintFor (&view->module (b).boost), v = view->hintFor (&view->module (b).boostValue);
+            check1 ("U13 hint: " + name + " BOOST: what it does, that it makes no harmonics, double-click = 0, the fine drag",
+                    k.startsWith (name + " BOOST") && k.contains ("0 ~ 6 dB") && k.contains (ko (u8"배음을 만들지 않습니다"))
+                        && k.contains (ko (u8"더블클릭 = 0")) && k.contains (ko (u8"드래그 = 미세 조절")));
+            check1 ("U13 hint: " + name + " BOOST value box: type a value, not the knob's reset",
+                    v.startsWith (name + " BOOST") && v.contains (ko (u8"입력")) && ! v.contains (ko (u8"더블클릭 = 0")) && ! v.contains (ko (u8"드래그")));
+            check1 ("U13 hint: " + name + " selector says it sets the frequency of CUT and BOOST",
+                    view->hintFor (&view->module (b).selector).contains (ko (u8"CUT·BOOST 공통")));
+        }
         check1 ("U13 hint: LOW selector", view->hintFor (&view->low.selector).contains ("60 Hz"));
         check1 ("U13 hint: MID selector", view->hintFor (&view->mid.selector).contains ("1.2 kHz"));
         check1 ("U13 hint: HIGH selector", view->hintFor (&view->high.selector).contains ("10 kHz"));
@@ -852,12 +1016,16 @@ int main (int argc, char* argv[])
     }
 
     // ================================================================ pictures with audio running; live lamps and needle
+    // LOW 250: cut 5 and boost 2 dB; MID 700: cut 3 dB; HIGH 10k: boost 3.5 dB only (no harmonics, its lamp stays off)
     setP (pid::lowFreq, 1.0f);
     setP (pid::lowCut, 5.0f);
+    setP (pid::lowBoost, 2.0f);
     setP (pid::midFreq, 1.0f);
     setP (pid::midCut, 3.0f);
+    setP (pid::midBoost, 0.0f);
     setP (pid::highFreq, 1.0f);
     setP (pid::highCut, 0.0f);
+    setP (pid::highBoost, 3.5f);
     setP (pid::harm, 100.0f);
     setP (pid::output, 0.0f);
     runAudio (3.0);
@@ -868,7 +1036,8 @@ int main (int argc, char* argv[])
              + String (highLamp, 2) + ", needle " + String (view->meter.getAngleDeg(), 1) + " deg, harmonics "
              + String (proc->harmTotalDb.load() - proc->outDb.load(), 1) + " dB under the output");
         check1 ("U7 live: a band that cuts lights its lamp", lowLamp > 0.12f);
-        check ("U7 live: a band at 0 dB stays off", highLamp, 0.0f, 0.0f);
+        check ("U7 live: a band that only boosts (HIGH, cut 0 dB, boost 3.5 dB) stays off: a boost makes no harmonics", highLamp, 0.0f, 0.0f);
+        check ("  ... and the processor reports no harmonics from it (dBFS)", proc->harmDb[High].load(), -120.0f, 0.0f);
         check1 ("U8 live: the needle is off its rest", view->meter.getAngleDeg() > -47.0f);
         const auto hint = view->hintFor (&view->meter);
         say ("    meter hint: " + hint);
@@ -909,7 +1078,7 @@ int main (int argc, char* argv[])
             unsqueezed = unsqueezed && l->getMinimumHorizontalScale() == 1.0f;
             minHeight = jmin (minHeight, l->getFont().getHeight());
         }
-        check1 ("U2 no label may be squeezed sideways (" + String (labels.size()) + " labels)", labels.size() == 7 && unsqueezed);
+        check1 ("U2 no label may be squeezed sideways (" + String (labels.size()) + " labels)", labels.size() == 10 && unsqueezed);
 
         auto fits = [] (Label& l, const String& text)
         {
@@ -917,7 +1086,7 @@ int main (int argc, char* argv[])
             return GlyphArrangement::getStringWidth (l.getFont(), text) <= room;
         };
         check1 ("U2 value boxes hold their longest text", fits (view->low.value, "-12.0 dB") && fits (view->harmValue, "200.0 %")
-                                                           && fits (view->outputValue, "+12.0 dB"));
+                                                           && fits (view->outputValue, "+12.0 dB") && fits (view->low.boostValue, "+6.0 dB"));
         StringArray hints { MainView::defaultHint(),
                             view->hintFor (&view->meter).upToFirstOccurrenceOf (": ", true, false) + "-59.9 dB (0.10 %)" };
         std::function<void (Component&)> gather = [&] (Component& c)
@@ -941,7 +1110,7 @@ int main (int argc, char* argv[])
             }
         }
         say ("    " + String (hints.size()) + " hint texts; the longest needs " + String (longest, 0) + " of " + String (view->hintLabel.getWidth()) + " px");
-        check1 ("U2 every hint fits the hint bar (Windows and Mac wording)", hints.size() >= 19 && longest <= (float) view->hintLabel.getWidth());
+        check1 ("U2 every hint fits the hint bar (Windows and Mac wording)", hints.size() >= 30 && longest <= (float) view->hintLabel.getWidth());
         check1 ("U2 the version fits its corner", fits (view->versionLabel, view->versionLabel.getText()));
         auto& lf = ed->getLookAndFeel();
         const auto buttonFont = lf.getTextButtonFont (view->undoButton, view->undoButton.getHeight());
@@ -950,6 +1119,162 @@ int main (int argc, char* argv[])
         minHeight = jmin (minHeight, buttonFont.getHeight(), lf.getPopupMenuFont().getHeight());
         check ("U2 smallest text anywhere (pt)", minHeight, 15.0f, 0.001f);
     }
+
+    // ================================================================ U17 the layout: nothing clipped, nothing on top of anything else
+    // Every control inside the window; no two controls overlapping; no two pieces of lettering overlapping (the text's
+    // own width, the font's full height); no lettering on a value box, button, label, lamp, the lever or a knob's head
+    // (the circle its pointer sweeps; the selectors' dots too); nothing across a groove between the sections or into
+    // the rack ears. Run at every UI scale, in the window's own pixels.
+    auto checkLayout = [&] (const String& where)
+    {
+        (void) snapshot (*ed);       // the panel is drawn for this scale: its lettering is logged
+        struct Part { Component* c; String name; bool solid; };
+        std::vector<Part> parts;
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            auto& m = view->module (b);
+            const String n (b == Low ? "LOW " : b == Mid ? "MID " : "HIGH ");
+            parts.push_back ({ &m.cut, n + "CUT knob", false });
+            parts.push_back ({ &m.value, n + "CUT value", true });
+            parts.push_back ({ &m.selector, n + "selector", false });
+            parts.push_back ({ &m.boost, n + "BOOST knob", false });
+            parts.push_back ({ &m.boostValue, n + "BOOST value", true });
+            parts.push_back ({ &m.lamp, n + "lamp", false });
+            parts.push_back ({ &m.glyph, n + "curve", true });
+        }
+        for (const auto& [c, n, solid] : { std::make_tuple ((Component*) &view->meter, "meter", false),
+                                            std::make_tuple ((Component*) &view->harmKnob, "HARMONICS knob", false),
+                                            std::make_tuple ((Component*) &view->outputKnob, "OUTPUT knob", false),
+                                            std::make_tuple ((Component*) &view->harmValue, "HARMONICS value", true),
+                                            std::make_tuple ((Component*) &view->outputValue, "OUTPUT value", true),
+                                            std::make_tuple ((Component*) &view->lever, "IN lever", false),
+                                            std::make_tuple ((Component*) &view->undoButton, "Undo", true),
+                                            std::make_tuple ((Component*) &view->redoButton, "Redo", true),
+                                            std::make_tuple ((Component*) &view->gearButton, "gear", true),
+                                            std::make_tuple ((Component*) &view->hintLabel, "hint bar", true),
+                                            std::make_tuple ((Component*) &view->versionLabel, "version", true) })
+            parts.push_back ({ c, n, solid });
+
+        const auto t = view->getTransform();
+        auto px = [&] (Rectangle<float> r) { return r.transformedBy (t); };      // logical -> the window's pixels
+        const float s = t.getScaleFactor();
+        auto gap = [] (Rectangle<float> a, Rectangle<float> b)
+        {
+            const float dx = jmax (0.0f, jmax (a.getX() - b.getRight(), b.getX() - a.getRight()));
+            const float dy = jmax (0.0f, jmax (a.getY() - b.getBottom(), b.getY() - a.getBottom()));
+            return a.intersects (b) ? -1.0f : std::sqrt (dx * dx + dy * dy);
+        };
+        auto gapToCircle = [] (Rectangle<float> r, Point<float> c, float radius)
+        {
+            const Point<float> q (jlimit (r.getX(), r.getRight(), c.x), jlimit (r.getY(), r.getBottom(), c.y));
+            return q.getDistanceFrom (c) - radius;
+        };
+
+        // what is drawn solid, in logical pixels: rectangles and circles
+        std::vector<std::pair<String, Rectangle<float>>> solidRects;
+        std::vector<std::tuple<String, Point<float>, float>> circles;
+        for (const auto& p : parts)
+            if (p.solid)
+                solidRects.push_back ({ p.name, p.c->getBounds().toFloat() });
+        for (auto* k : { &view->low.cut, &view->mid.cut, &view->high.cut, &view->low.boost, &view->mid.boost, &view->high.boost,
+                         &view->harmKnob, &view->outputKnob })
+            circles.push_back ({ "a knob's head", k->getBounds().toFloat().getCentre(), (float) k->getProperties()["headRadius"] });
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            auto& sel = view->module (b).selector;
+            const auto c = sel.getPosition().toFloat() + sel.knobCentre();
+            circles.push_back ({ "a selector's head", c, geo::kSelectorRadius });
+            for (int i = 0; i < sel.getNumPositions(); ++i)
+            {
+                const float a = selectorAngleDeg (sel.getNumPositions(), i) * MathConstants<float>::pi / 180.0f;
+                circles.push_back ({ "a selector's dot", c + Point<float> (std::sin (a), -std::cos (a)) * geo::kSelectorDotRadius, 4.5f });
+            }
+            circles.push_back ({ "a lamp", view->module (b).lamp.getBounds().toFloat().getCentre(), geo::kLampRadius + 2.0f });
+        }
+        {
+            const auto c = view->lever.getPosition().toFloat() + view->lever.leverCentre();
+            circles.push_back ({ "the lever's nut", c, 11.0f });
+            solidRects.push_back ({ "the lever", Rectangle<float> (c.x - 5.0f, c.y - 24.0f, 10.0f, 48.0f) });
+            circles.push_back ({ "the lever's lamp", c + Point<float> (36.0f, 0.0f), 8.0f });
+        }
+        // the grooves between the sections, and the rack ears
+        std::vector<Rectangle<float>> grooves;
+        for (float x : { geo::kModuleLeft + geo::kModuleWidth, geo::kModuleLeft + 2.0f * geo::kModuleWidth, geo::kMeterLeft })
+            grooves.push_back ({ x - 0.5f, geo::kGrooveTop, 2.0f, geo::kGrooveBottom - geo::kGrooveTop });
+        const Rectangle<float> inside (geo::kEarWidth, 0.0f, (float) geo::kWidth - 2.0f * geo::kEarWidth, (float) geo::kBodyHeight);
+
+        StringArray problems;
+        float tightText = 1.0e9f, tightSolid = 1.0e9f;
+        String tightTextWhat, tightSolidWhat;
+        const auto window = ed->getLocalBounds().toFloat();
+        for (const auto& p : parts)
+            if (! window.contains (px (p.c->getBounds().toFloat())))
+                problems.add (p.name + " outside the window");
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            const auto a = parts[i].c->getBounds().toFloat();
+            for (size_t j = i + 1; j < parts.size(); ++j)
+                if (px (a).intersects (px (parts[j].c->getBounds().toFloat())))
+                    problems.add (parts[i].name + " overlaps " + parts[j].name);
+            if (parts[i].c != &view->hintLabel && parts[i].c != &view->versionLabel)
+            {
+                if (! inside.contains (a))
+                    problems.add (parts[i].name + " in the rack ears or under the hint bar");
+                for (const auto& g : grooves)
+                    if (a.intersects (g) && parts[i].c != &view->meter)
+                        problems.add (parts[i].name + " across a groove");
+            }
+        }
+        const auto& log = engraveLog();
+        for (size_t i = 0; i < log.size(); ++i)
+        {
+            const auto ink = px (log[i].ink);
+            for (size_t j = i + 1; j < log.size(); ++j)
+            {
+                const float d = gap (ink, px (log[j].ink)) / s;
+                if (d < 0.0f)
+                    problems.add ("\"" + log[i].text + "\" overlaps \"" + log[j].text + "\"");
+                else if (d < tightText)
+                {
+                    tightText = d;
+                    tightTextWhat = "\"" + log[i].text + "\" and \"" + log[j].text + "\"";
+                }
+            }
+            for (const auto& [name, r] : solidRects)
+            {
+                const float d = gap (ink, px (r)) / s;
+                if (d < 0.0f)
+                    problems.add ("\"" + log[i].text + "\" on " + name);
+                else if (d < tightSolid)
+                {
+                    tightSolid = d;
+                    tightSolidWhat = "\"" + log[i].text + "\" and " + name;
+                }
+            }
+            for (const auto& [name, c, radius] : circles)
+            {
+                const float d = gapToCircle (ink, c.transformedBy (t), radius * s) / s;
+                if (d < 0.0f)
+                    problems.add ("\"" + log[i].text + "\" on " + name);
+                else if (d < tightSolid)
+                {
+                    tightSolid = d;
+                    tightSolidWhat = "\"" + log[i].text + "\" and " + name;
+                }
+            }
+            if (! inside.contains (log[i].ink))
+                problems.add ("\"" + log[i].text + "\" in the rack ears or under the hint bar");
+            for (const auto& g : grooves)
+                if (log[i].ink.intersects (g))
+                    problems.add ("\"" + log[i].text + "\" across a groove");
+        }
+        say ("    " + where + ": " + String ((int) parts.size()) + " controls, " + String ((int) log.size()) + " pieces of lettering; tightest: "
+             + tightTextWhat + " " + String (tightText, 1) + " px apart, " + tightSolidWhat + " " + String (tightSolid, 1) + " px apart (logical)");
+        for (int k = 0; k < jmin (8, problems.size()); ++k)
+            say ("      " + problems[k]);
+        check1 ("U17 " + where + ": nothing clipped, overlapping or across a groove (" + String (problems.size()) + " problems)",
+                problems.isEmpty() && parts.size() == 32 && log.size() > 90);
+    };
 
     // ================================================================ U1 / U9 themes and scales
     {
@@ -963,10 +1288,10 @@ int main (int argc, char* argv[])
 
         const auto platePixel = [&] { return snapshot (*ed).getPixelAt (540, 250); };
         const auto sakuraPixel = platePixel();
-        check ("U1 Sakura at 100 %: width", (float) ed->getWidth(), 1080.0f, 0.0f);
-        check ("U1 Sakura at 100 %: height", (float) ed->getHeight(), 500.0f, 0.0f);
+        check ("U1 Sakura at 100 %: width", (float) ed->getWidth(), 1176.0f, 0.0f);
+        check ("U1 Sakura at 100 %: height", (float) ed->getHeight(), 544.0f, 0.0f);
 
-        const int sizes[5][2] = { { 810, 375 }, { 1080, 500 }, { 1350, 625 }, { 1620, 750 }, { 2160, 1000 } };
+        const int sizes[5][2] = { { 882, 408 }, { 1176, 544 }, { 1470, 680 }, { 1764, 816 }, { 2352, 1088 } };
         for (int i : { 0, 2, 3, 4, 1 })
         {
             view->settingsMenuChosen (10 + i);
@@ -974,7 +1299,8 @@ int main (int argc, char* argv[])
             const auto img = snapshot (*ed);
             check1 ("U9 scale " + String (roundToInt (kScales[i] * 100.0f)) + " %: " + String (sizes[i][0]) + " x " + String (sizes[i][1]),
                     ed->getWidth() == sizes[i][0] && ed->getHeight() == sizes[i][1] && img.getWidth() == sizes[i][0] && img.getHeight() == sizes[i][1]);
-            check ("  the same proportions (width / height)", (float) ed->getWidth() / (float) ed->getHeight(), 2.16f, 0.001f);
+            check ("  the same proportions (width / height)", (float) ed->getWidth() / (float) ed->getHeight(), 1176.0f / 544.0f, 0.0001f);
+            checkLayout ("scale " + String (roundToInt (kScales[i] * 100.0f)) + " %");
             if (i == 0) shot ("_sakura_75.png");
             if (i == 4) shot ("_sakura_200.png");
         }
@@ -1005,12 +1331,13 @@ int main (int argc, char* argv[])
         ed = dynamic_cast<KannaAudioProcessorEditor*> (edOwner.get());
         view = &ed->getView();
         settle();
-        check1 ("U9 reopened: Dark at 200 %", currentTheme() == ThemeId::Dark && ed->getWidth() == 2160 && ed->getHeight() == 1000
+        check1 ("U9 reopened: Dark at 200 %", currentTheme() == ThemeId::Dark && ed->getWidth() == 2352 && ed->getHeight() == 1088
                                                && snapshot (*ed).getPixelAt (1080, 500).getPerceivedBrightness() < 0.2f);
         view->settingsMenuChosen (11);
         view->settingsMenuChosen (1);
         settle();
-        check1 ("U9 back to Sakura at 100 %", currentTheme() == ThemeId::Sakura && ed->getWidth() == 1080 && sameColour (platePixel(), sakuraPixel));
+        check1 ("U9 back to Sakura at 100 %", currentTheme() == ThemeId::Sakura && ed->getWidth() == 1176 && ed->getHeight() == 544
+                                                     && sameColour (platePixel(), sakuraPixel));
         check1 ("U9 the settings went to the test folder", testRoot.getChildFile ("Kanna.settings").existsAsFile());
         check1 ("U9 ... and the real settings file was not touched",
                 realSettings.existsAsFile() == realExisted && (! realExisted || realSettings.getLastModificationTime() == realTime));
@@ -1046,6 +1373,9 @@ int main (int argc, char* argv[])
         setP (pid::harm, 137.0f);
         setP (pid::output, -4.5f);
         setP (pid::bypass, 1.0f);
+        setP (pid::lowBoost, 1.25f);
+        setP (pid::midBoost, 4.4f);
+        setP (pid::highBoost, 6.0f);
         MemoryBlock mb;
         proc->getStateInformation (mb);
         auto proc2 = std::make_unique<KannaAudioProcessor>();
@@ -1058,8 +1388,8 @@ int main (int argc, char* argv[])
                 if (std::abs (a->getValue() - proc2->apvts.getParameter (a->paramID)->getValue()) > 1.0e-6f)
                     ++mism;
             }
-        check ("M26 nine parameters", (float) count, 9.0f, 0.0f);
-        check ("M26 state round trip mismatches", (float) mism, 0.0f, 0.0f);
+        check ("M26 twelve parameters", (float) count, 12.0f, 0.0f);
+        check ("M26 state round trip mismatches (boosts included)", (float) mism, 0.0f, 0.0f);
 
         // a state without some of the parameters loads them at their defaults, whatever the instance had before
         auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
@@ -1087,6 +1417,41 @@ int main (int argc, char* argv[])
         check ("M26 the rest loads", get2 (pid::lowCut), 3.3f, 1.0e-3f);
         proc2->setStateInformation ("garbage", 7);
         check ("M26 a damaged state changes nothing", get2 (pid::lowCut), 3.3f, 1.0e-3f);
+
+        // a state written by Kanna 1.0.0: the text its getStateInformation() wrote (the one in tests/data, which its VST3
+        // saved), stored the way AudioProcessor::copyXmlToBinary stores it. Loaded where the boosts are up: they go to 0 dB.
+        {
+            const String old100 ("<?xml version=\"1.0\" encoding=\"UTF-8\"?> <KannaState version=\"1\"><KANNA>"
+                                 "<PARAM id=\"bypass\" value=\"0.0\"/><PARAM id=\"harm\" value=\"137.0\"/>"
+                                 "<PARAM id=\"highCut\" value=\"11.0\"/><PARAM id=\"highFreq\" value=\"0.0\"/>"
+                                 "<PARAM id=\"lowCut\" value=\"3.299999952316284\"/><PARAM id=\"lowFreq\" value=\"2.0\"/>"
+                                 "<PARAM id=\"midCut\" value=\"7.699999809265137\"/><PARAM id=\"midFreq\" value=\"1.0\"/>"
+                                 "<PARAM id=\"output\" value=\"-4.5\"/></KANNA></KannaState>");
+            MemoryBlock v100;
+            {
+                MemoryOutputStream os (v100, false);
+                os.writeInt (0x21324356);       // "VC2!"
+                os.writeInt ((int) old100.getNumBytesAsUTF8());
+                os.write (old100.toRawUTF8(), old100.getNumBytesAsUTF8());
+                os.writeByte (0);
+            }
+            auto proc3 = std::make_unique<KannaAudioProcessor>();
+            for (const auto* id : { &pid::lowBoost, &pid::midBoost, &pid::highBoost })
+            {
+                auto* q = proc3->apvts.getParameter (*id);
+                q->setValueNotifyingHost (q->convertTo0to1 (5.0f));
+            }
+            proc3->setStateInformation (v100.getData(), (int) v100.getSize());
+            auto get3 = [&] (const String& id) { auto* q = proc3->apvts.getParameter (id); return q->convertFrom0to1 (q->getValue()); };
+            check1 ("M26 a Kanna 1.0.0 state (" + String ((int) v100.getSize()) + " bytes, as tests/data holds it) loads: the nine as saved",
+                    get3 (pid::lowFreq) == 2.0f && std::abs (get3 (pid::lowCut) - 3.3f) < 1.0e-3f && get3 (pid::midFreq) == 1.0f
+                        && std::abs (get3 (pid::midCut) - 7.7f) < 1.0e-3f && get3 (pid::highFreq) == 0.0f
+                        && std::abs (get3 (pid::highCut) - 11.0f) < 1.0e-3f && std::abs (get3 (pid::harm) - 137.0f) < 1.0e-3f
+                        && std::abs (get3 (pid::output) + 4.5f) < 1.0e-3f && get3 (pid::bypass) == 0.0f);
+            check1 ("M26 ... and every BOOST at 0 dB (they were at 5 dB before)",
+                    get3 (pid::lowBoost) == 0.0f && get3 (pid::midBoost) == 0.0f && get3 (pid::highBoost) == 0.0f);
+            check1 ("M26 ... and nothing to undo", ! proc3->undoManager.canUndo());
+        }
     }
 
     // ================================================================ audio thread odds and ends through the real processor

@@ -13,16 +13,21 @@ namespace
     Pt polar (Pt c, float radius, float angle) { return { c.x + radius * std::sin (angle), c.y - radius * std::cos (angle) }; }
     float rad (float deg) { return deg * kPi / 180.0f; }
 
-    void record (const juce::String& text, const juce::Font& font, float boxWidth)
+    void record (const juce::String& text, const juce::Font& font, Rect box, juce::Justification just)
     {
-        engraveLog().push_back ({ text, juce::GlyphArrangement::getStringWidth (font, text), boxWidth, font.getHeight() });
+        // the text as drawn: its own width, the font's height, centred vertically, placed in the box as justified
+        const float w = juce::GlyphArrangement::getStringWidth (font, text), h = font.getHeight();
+        const float x = just.testFlags (juce::Justification::left)  ? box.getX()
+                      : just.testFlags (juce::Justification::right) ? box.getRight() - w
+                                                                    : box.getCentreX() - 0.5f * w;
+        engraveLog().push_back ({ text, w, box.getWidth(), h, Rect (x, box.getCentreY() - 0.5f * h, w, h) });
     }
 
     /** Engraved lettering: the text and, a fraction of a pixel away, its lit (or shaded) edge. Never squeezed. */
     void engrave (juce::Graphics& g, const Palette& p, const juce::String& text, Rect box, const juce::Font& font,
                   juce::Justification just, juce::Colour colour)
     {
-        record (text, font, box.getWidth());
+        record (text, font, box, just);
         g.setFont (font);
         g.setColour (p.engraveHi);
         g.drawText (text, box.translated (0.0f, p.engraveDy), just, false);
@@ -33,7 +38,7 @@ namespace
     /** Printed lettering (the meter's face). */
     void print (juce::Graphics& g, const juce::String& text, Rect box, const juce::Font& font, juce::Justification just, juce::Colour colour)
     {
-        record (text, font, box.getWidth());
+        record (text, font, box, just);
         g.setFont (font);
         g.setColour (colour);
         g.drawText (text, box, just, false);
@@ -115,6 +120,11 @@ std::vector<MeterNumber>& meterPercentLog()
 float cutAngle (float cutDb) noexcept
 {
     return geo::kRotaryStart + (geo::kRotaryEnd - geo::kRotaryStart) * cutToProportion (cutDb);
+}
+
+float boostAngle (float boostDb) noexcept
+{
+    return geo::kRotaryStart + (geo::kRotaryEnd - geo::kRotaryStart) * boostToProportion (boostDb);
 }
 
 juce::String selectorText (int band, int index)
@@ -251,7 +261,7 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
         g.fillRect (edge - 0.5f, 0.0f, 1.0f, H);
         g.setColour (shine);
         g.fillRect (edge + (x == 0.0f ? 0.5f : -1.5f), 0.0f, 1.0f, H);
-        for (float cy : { 60.0f, 406.0f })
+        for (float cy : { 60.0f, H - 60.0f })
         {
             const Rect hole (x + geo::kEarWidth * 0.5f - 7.0f, cy - 12.0f, 14.0f, 24.0f);
             g.setColour (shine);
@@ -272,9 +282,9 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
 
     // ---- screws
     drawScrew (g, p, { 52.0f, 26.0f }, 7.0f, 20.0f);
-    drawScrew (g, p, { 1028.0f, 26.0f }, 7.0f, -35.0f);
-    drawScrew (g, p, { 52.0f, 440.0f }, 7.0f, 70.0f);
-    drawScrew (g, p, { 1028.0f, 440.0f }, 7.0f, 10.0f);
+    drawScrew (g, p, { W - 52.0f, 26.0f }, 7.0f, -35.0f);
+    drawScrew (g, p, { 52.0f, H - 26.0f }, 7.0f, 70.0f);
+    drawScrew (g, p, { W - 52.0f, H - 26.0f }, 7.0f, 10.0f);
 
     // ---- name plate: a curl of wood shaving, the name
     {
@@ -319,13 +329,26 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
                      uiFont (15.0f, true), J::centred, p.ink);
         engrave (g, p, "CUT dB", { cx - 50.0f, geo::kCutCaptionTop, 100.0f, geo::kCutCaptionHeight }, uiFont (15.0f), J::centred, p.inkDim);
 
-        // frequency selector
-        const Pt sel { cx, geo::kSelectorY };
+        // frequency selector (for the cut and the boost)
+        const Pt sel { cx + geo::kSelectorDx, geo::kSelectorY };
         for (int i = 0; i < kNumFreqs[b]; ++i)
             engrave (g, p, selectorText (b, i),
                      Rect (44.0f, 20.0f).withCentre (polar (sel, geo::kSelectorNumberRadius, rad (selectorAngleDeg (kNumFreqs[b], i)))),
                      uiFont (16.0f, true), J::centred, p.ink);
-        engrave (g, p, b == High ? "SHELF" : "Hz", { cx - 60.0f, geo::kCaptionTop, 120.0f, geo::kCaptionHeight }, uiFont (15.0f), J::centred, p.inkDim);
+        engrave (g, p, b == High ? "SHELF" : "Hz", { sel.x - 60.0f, geo::kCaptionTop, 120.0f, geo::kCaptionHeight }, uiFont (15.0f), J::centred, p.inkDim);
+
+        // BOOST scale: a line every half dB (at the CUT scale's angles), a number every dB
+        const Pt boost { cx + geo::kBoostDx, geo::kBoostY };
+        for (int half = 0; half <= 2 * (int) kBoostMaxDb; ++half)
+        {
+            const bool numbered = half % 2 == 0;
+            tick (g, p, boost, geo::kSmallTickIn, numbered ? geo::kSmallTickOut : geo::kSmallTickOut - 3.0f, boostAngle (0.5f * (float) half),
+                  numbered ? 1.8f : 1.2f, numbered ? p.ink : p.inkDim);
+        }
+        for (int db : kBoostNumbers)
+            engrave (g, p, juce::String (db), Rect (24.0f, 18.0f).withCentre (polar (boost, geo::kSmallNumberRadius, boostAngle ((float) db))),
+                     uiFont (15.0f, true), J::centred, p.ink);
+        engrave (g, p, "BOOST dB", { boost.x - 50.0f, geo::kBoostCaptionTop, 100.0f, geo::kCaptionHeight }, uiFont (15.0f), J::centred, p.inkDim);
     }
 
     // ---- meter: bezel, face, two scales

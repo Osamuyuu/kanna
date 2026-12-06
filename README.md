@@ -1,14 +1,15 @@
-# Kanna — cut-only EQ that gives back harmonics for what it cuts (VST3 / AU)
+# Kanna — a cut EQ that gives back harmonics for what it cuts (VST3 / AU)
 
 ![Kanna](docs/screenshot.png)
 ![Kanna, Dark theme](docs/screenshot_dark.png)
 
 **Kanna** (鉋, a Japanese hand plane: it takes off a thin shaving and leaves the surface smooth) is a
-three-band EQ that only cuts. Each band takes what it removed and turns it into a little 2nd and 3rd
+three-band EQ built around cutting. Each band takes what it removed and turns it into a little 2nd and 3rd
 harmonic that is added back after the EQ, so a cut thins the sound less than the same curve alone.
 No cut, no harmonics; the deeper the cut, the more of them (HIGH within a limit set by the octave below
-its corner, see *Things to know*). The harmonics and the panel take after
-vintage passive tube program equalizers; Kanna is not a copy of any of them.
+its corner, see *Things to know*). Since 1.1 every band also has a BOOST of up to 6 dB at the same
+frequency: the exact mirror of a cut of the same amount, and it makes no harmonics. The harmonics and the
+panel take after vintage passive tube program equalizers; Kanna is not a copy of any of them.
 
 - Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
 - Built with [JUCE](https://juce.com) 9 · no latency · mono and stereo · 32- and 64-bit processing
@@ -44,11 +45,12 @@ remove the folder. `tests/check_install_bat.py` runs both on copies that install
 
 | | |
 |---|---|
-| LOW | 60 Hz (shelf) / 250 Hz / 400 Hz (bell), cut 0–12 dB |
-| MID | 500 Hz / 700 Hz / 1.2 kHz (bell), cut 0–12 dB |
-| HIGH | 5 kHz / 10 kHz (shelf), cut 0–12 dB |
+| LOW | 60 Hz (shelf) / 250 Hz / 400 Hz (bell), cut 0–12 dB, boost 0–6 dB |
+| MID | 500 Hz / 700 Hz / 1.2 kHz (bell), cut 0–12 dB, boost 0–6 dB |
+| HIGH | 5 kHz / 10 kHz (shelf), cut 0–12 dB, boost 0–6 dB |
 | CUT knobs | 0 dB at 7 o'clock, 4 dB at 12 o'clock, 12 dB fully clockwise; the scale is engraved in dB |
-| HARMONICS | amount of the added harmonics, 0–200 % (100 % = as designed, 0 % = the cut alone) |
+| BOOST knobs | 0 dB at 7 o'clock, 2 dB at 12 o'clock, 6 dB fully clockwise (the CUT knob's taper over half the range: each boost sits where twice that cut does); the band's own frequency selector and curve; no harmonics |
+| HARMONICS | amount of the added harmonics, 0–200 % (100 % = as designed, 0 % = the EQ alone) |
 | OUTPUT | −12 … +12 dB (there is no automatic make-up gain) |
 | IN | lever down = bypass (the host's bypass) |
 | Meter, lamps | needle: added harmonics relative to the output (−60 … −20 dB, 0.1 … 10 %); a lamp per band glows with the harmonics that band adds |
@@ -64,12 +66,19 @@ counts, however quick), drag, or wheel (one position per notch, or per swipe on 
 
 ## How it works
 
-1. **EQ.** LOW → MID → HIGH in series at the host's sample rate, in double precision, minimum phase.
-   Bells: Q 0.7, the dial reads the cut at the centre. Shelves: first order, the dial reads the cut far
-   from the corner; at the named frequency half of it (in dB) is in effect. The shelves are matched to the
-   analogue curve at the Nyquist frequency, so 10 kHz at 44.1 kHz is not squashed.
-2. **What was removed.** For each band, input minus output: exactly the part the cut took away.
-   At 0 dB this is nothing, so there is nothing to make harmonics from.
+1. **EQ.** LOW → MID → HIGH in series at the host's sample rate, in double precision, minimum phase;
+   in each band the cut, then the boost. Bells: Q 0.7, the dial reads the cut at the centre. Shelves: first
+   order, the dial reads the cut far from the corner; at the named frequency half of it (in dB) is in effect.
+   The shelves are matched to the analogue curve at the Nyquist frequency, so 10 kHz at 44.1 kHz is not
+   squashed. The boost is the cut of the same amount turned upside down (its transfer function with
+   numerator and denominator swapped). The cut is minimum phase, so the boost is stable and its curve is the
+   cut's mirrored in dB, and a boost and a cut of the same amount together are flat: measured on Windows
+   through the host, the mirror holds within 1e-6 dB and the pair is flat within 1e-12 dB at every position,
+   amount and rate (M28 in `tests/check_kanna.py`).
+2. **What was removed.** For each band, input minus output of its cut: exactly the part the cut took away.
+   At 0 dB this is nothing, so there is nothing to make harmonics from. The boost plays no part in it: a
+   boost alone adds no harmonics (the output is the boost filter alone), and a boost on top of a cut leaves
+   that cut's harmonics as they are (M29).
 3. **LOW and MID** take one octave of the removed part around the band's frequency and make its 2nd and
    3rd harmonic. **HIGH** is different: the harmonics of what a 5 k / 10 k shelf removes are above
    hearing, so it takes the octave just below the corner instead, brings it up to the level of what was
@@ -79,7 +88,7 @@ counts, however quick), drag, or wheel (one position per notch, or per swipe on 
    a steady tone gets a 2nd harmonic of 6 % (LOW, MID) or 4 % (HIGH) and a 3rd of 2 % (LOW) or 1.5 % (MID)
    of the removed part. Two high-passes after the shaper remove DC and difference tones. It runs at
    twice the sample rate below 88.2 kHz.
-5. The harmonics are added after the EQ (they are not cut again), times HARMONICS, then OUTPUT.
+5. The harmonics are added after the EQ (they are not cut or boosted again), times HARMONICS, then OUTPUT.
 
 Harmonics of a tone at the band's centre, relative to the tone going in (HARMONICS at 100 %):
 
@@ -91,7 +100,13 @@ Harmonics of a tone at the band's centre, relative to the tone going in (HARMONI
 | 6 dB | −30.5 dB, −40.0 dB | −30.5 dB, −42.5 dB |
 | 12 dB | −26.9 dB, −36.5 dB | −26.9 dB, −39.0 dB |
 
-With nothing cut, Output at 0 dB and the lever up, the output is the input bit for bit.
+With nothing cut or boosted, Output at 0 dB and the lever up, the output is the input bit for bit.
+
+Sessions saved with Kanna 1.0 open with every BOOST at 0 dB and sound as they did: with the boosts at 0 dB,
+every render of the 1.0.0 measurement suite comes out bit for bit as from the 1.0.0 build (compared on
+Windows). The nine parameters of 1.0 keep their IDs, ranges and order; the three boosts come after them,
+also in an Audio Unit's list, so automation recorded with 1.0 stays where it was. The window is larger
+than in 1.0 (1176 × 544 at 100 %, was 1080 × 500); the UI scale setting is kept.
 
 Things to know: the ratio is the same at any level (down to −80 dBFS of removed signal), unlike hardware
 whose distortion grows with level. Two notes also make a sum tone, and two notes far outside the band's
@@ -116,11 +131,16 @@ the EQ itself has no delay.
 every curve against its analogue prototype, harmonic amounts against the cut (and against a Python model
 of the signal path), level independence, aliasing, difference tones, hiss, switching frequency and bypass
 (the parameter and the host's own bypass) without clicks, automation without zipper noise, 32 / 64 bit, block
-sizes, silence / DC / NaN input, state, the program (preset) name it reports, stereo. CI runs it on macOS (VST3
-and AU) and on Windows (VST3), plus `auval` and the UI test (`KannaUiShot`).
-Through the Audio Unit the 64-bit renders are left out (JUCE's Audio Unit hosting, which `KannaHost` uses, has
-no 64-bit processing) and the parameter names are compared in any order (an Audio Unit lists its parameters
-in an order of its own).
+sizes, silence / DC / NaN input, state, the program (preset) name it reports, stereo; for BOOST, each boost
+against the cut of the same amount (mirrored, flat together) and its analogue curve, no harmonics from a boost
+and none changed by one, automation, frequency switching and bypass, 32 / 64 bit, block sizes and stereo with
+boosts, and a session saved by the 1.0.0 VST3 (`tests/data`) loaded into this build. CI runs it on macOS (VST3
+and AU) and on Windows (VST3), plus `auval` and the UI test (`KannaUiShot`, which also checks at every UI scale
+that nothing on the panel is clipped or lies on top of something else).
+Through the Audio Unit the 64-bit renders and the saved 1.0.0 session (a VST3 state) are left out (JUCE's Audio
+Unit hosting, which `KannaHost` uses, has no 64-bit processing), and the parameter names are compared as two
+groups: the nine of 1.0 first, the three boosts last, each in any order (an Audio Unit lists its parameters by
+version hint, each group in an order of its own).
 
 Bypass and `reset()`: when a host switches Bypass on through an Audio Unit's bypass property, JUCE's Audio
 Unit wrapper sets the Bypass parameter and then calls the plug-in's `reset()`, whether or not audio is
