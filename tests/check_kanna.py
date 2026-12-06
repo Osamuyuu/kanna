@@ -32,6 +32,7 @@ POSITIONS = [(b, i) for b in range(3) for i in range(len(FREQS[b]))]
 BELLS = [(LOW, 1), (LOW, 2), (MID, 0), (MID, 1), (MID, 2)]
 C2 = (0.06, 0.06, 0.04)
 C3 = (0.02, 0.015, 0.0)
+HIGH_MAX_GAIN = 3.0         # HIGH brings its carrier up to the level of what was removed, at most this many times
 CUT_MAX = 12.0
 CUT_SKEW = math.log(0.5) / math.log(4.0 / 12.0)      # the Cut knob's taper: 4 dB at the middle
 BAND_NAME = ("LOW", "MID", "HIGH")
@@ -268,7 +269,7 @@ def model(x, fs, low=None, mid=None, high=None, harm=1.0):
             for _ in range(2):
                 car = filt("lp", 0.75 * fc, fs, car)
             env_c, env_d = follower(car, 0.05, fs), follower(d, 0.05, fs)
-            s = onepole(np.minimum(1.0, env_d / np.maximum(env_c, 1e-6)), 0.03, fs) * car
+            s = onepole(np.minimum(HIGH_MAX_GAIN, env_d / np.maximum(env_c, 1e-6)), 0.03, fs) * car
             fsrc = fc / 2
         else:
             s = 1.25 * filt("lp", fc * math.sqrt(2), fs, filt("hp", fc / math.sqrt(2), fs, d))
@@ -510,6 +511,7 @@ def m8():
     def go():
         bad, zero_bad = [], []
         table = {}
+        smallest = 300.0
         for fs in RATES:
             for b, i in POSITIONS:
                 rows = sorted((cut, k, f0) for f, bb, ii, cut, f0, k in runs if (f, bb, ii) == (fs, b, i))
@@ -522,9 +524,14 @@ def m8():
                     zero_bad.append(f"{pos_name(b, i)} at {fs} Hz")
                 if fs == 48000:
                     table[(b, i)] = lv
-                # "smaller" = by more than 0.01 dB (HIGH levels off once more is removed than the carrier holds)
-                if np.any(lv[1:] < lv[:-1] * 0.99885):
+                # "grow" = by more than 0.1 dB a step (the smallest step a bell should make is 11 -> 12 dB:
+                # 1 - 10^(-cut/20) goes 0.718 -> 0.749, +0.37 dB)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    steps = 20.0 * np.log10(lv[2:] / lv[1:-1])
+                if np.any(lv[1:] <= 0.0) or not np.all(steps > 0.1):
                     bad.append(f"{pos_name(b, i)} at {fs} Hz")
+                else:
+                    smallest = min(smallest, float(np.min(steps)))
         print("   harmonics against the cut, relative to the input tone, dB (48 kHz; '-' = exactly none)")
         print("     cut  | " + " | ".join(f"{pos_name(b, i):>13s}" for b, i in POSITIONS))
         print("          | " + " | ".join("    H2     H3" if b != HIGH else "    H2       " for b, i in POSITIONS))
@@ -535,15 +542,17 @@ def m8():
                 txt = [f"{db(x):6.1f}" if x > 0 else "     -" for x in v]
                 cells.append(" ".join(txt) + ("       " if b == HIGH else ""))
             print(f"     {-cut:3d}  | " + " | ".join(cells))
-        check("M8 every position: the harmonics never get smaller as the cut goes from 0 to 12 dB in 1 dB steps", not bad, ", ".join(bad))
+        check("M8 every position: the harmonics grow with every 1 dB step of the cut from 1 to 12 dB (by more than 0.1 dB)", not bad,
+              ", ".join(bad) if bad else f"smallest step {smallest:+.2f} dB")
         check("M8 ... and at 0 dB there are exactly none (output = input)", not zero_bad, ", ".join(zero_bad))
     analyses.append(go)
 
 
 # ---------------------------------------------------------------- M8b HIGH with broadband material and with a tone below the corner
-# HIGH adds the smaller of what the shelf removed and what the octave below the corner holds. These are the
-# numbers the README quotes: on pink noise the harmonics level off once the cut removes more than that octave
-# holds, and a tone below the corner, which the first-order shelf also takes a little off, gets a 2nd harmonic.
+# HIGH brings the octave below the corner up to the level of what the shelf removed (at most HIGH_MAX_GAIN times
+# that octave's own level). These are the numbers the README quotes: on pink noise the harmonics grow with every
+# step of the cut as much as what the shelf removed grows; white noise, which has more top than that, reaches the
+# limit at 5k; and a tone below the corner, which the first-order shelf also takes a little off, gets a 2nd harmonic.
 def m8b():
     fs = 48000
     n = 4 * fs
@@ -552,24 +561,46 @@ def m8b():
     sp[0] = 0.0
     pink = np.fft.irfft(sp, n)
     pink *= 0.1 / rms(pink)                     # -20 dBFS RMS
+    white = noise(fs, 4.0, 1.0, seed=41)
+    white *= 0.1 / rms(white)
     cuts = (1.0, 3.0, 6.0, 9.0, 12.0)
-    runs = [(i, cut, render(f"m8b_{i}_{int(cut)}_0", pink, fs, band_params(HIGH, i, cut, harm=0.0)),
-             render(f"m8b_{i}_{int(cut)}_200", pink, fs, band_params(HIGH, i, cut, harm=200.0))) for i in (0, 1) for cut in cuts]
+    runs = [(name, i, cut, render(f"m8b_{name}_{i}_{int(cut)}_0", x, fs, band_params(HIGH, i, cut, harm=0.0)),
+             render(f"m8b_{name}_{i}_{int(cut)}_200", x, fs, band_params(HIGH, i, cut, harm=200.0)))
+            for name, x in (("pink", pink), ("white", white)) for i in (0, 1) for cut in cuts]
     tone_cuts = (1.0, 3.0, 6.0, 12.0)
     tone = [(cut, render(f"m8b_tone_{int(cut)}", sine(fs, 5000, 2.0, 0.25), fs, band_params(HIGH, 1, cut))) for cut in tone_cuts]
 
+    def levels(name, i):
+        """The harmonics alone at 100 % = (render at 200 % - render at 0 %) / 2, and what the shelf removed = input -
+        render at 0 %, relative to the input (0.1 RMS) over the last two seconds, dB, at each cut. Printed as two rows."""
+        sel = [(k0, k2) for nm, ii, cut, k0, k2 in runs if (nm, ii) == (name, i)]
+        lv = [db(rms((out(k2)[2 * fs:, 0].astype(np.float64) - out(k0)[2 * fs:, 0]) / 2.0) / 0.1) for k0, k2 in sel]
+        rm = [db(rms(inp(k0)[2 * fs:, 0].astype(np.float64) - out(k0)[2 * fs:, 0]) / 0.1) for k0, k2 in sel]
+        print(f"     {pos_name(HIGH, i):9s} harmonics " + " ".join(f"{v:6.1f}" for v in lv) + f" | {lv[-1] - lv[2]:+5.2f}")
+        print(f"     {'':9s} removed   " + " ".join(f"{v:6.1f}" for v in rm) + f" | {rm[-1] - rm[2]:+5.2f}")
+        return lv, rm
+
     def go():
-        print("   HIGH with pink noise (-20 dBFS RMS, 48 kHz): added harmonics relative to the input, dB")
-        print("     cut      " + " ".join(f"{c:6.0f}" for c in cuts))
-        bad = []
+        print("   HIGH with pink noise (-20 dBFS RMS, 48 kHz), relative to the input, dB: the added harmonics and what the shelf removed")
+        print("     cut                 " + " ".join(f"{c:6.0f}" for c in cuts) + " | 6 -> 12 dB")
+        bad, short = [], []
         for i in (0, 1):
-            # the harmonics alone at 100 % = (render at 200 % - render at 0 %) / 2, over the last two seconds
-            lv = [rms((out(k2)[2 * fs:, 0].astype(np.float64) - out(k0)[2 * fs:, 0]) / 2.0) / 0.1
-                  for ii, cut, k0, k2 in runs if ii == i]
-            print(f"     {pos_name(HIGH, i):9s}" + " ".join(f"{db(v):6.1f}" for v in lv))
-            if any(b < a * 0.99885 for a, b in zip(lv, lv[1:])):
-                bad.append(pos_name(HIGH, i))
-        check("M8b HIGH 5k / 10k, pink noise, 1 / 3 / 6 / 9 / 12 dB: the harmonics never get smaller as the cut grows", not bad, ", ".join(bad))
+            lv, rm = levels("pink", i)
+            off = [(b - a) - (d - c) for a, b, c, d in zip(lv, lv[1:], rm, rm[1:])]
+            if any(b <= a for a, b in zip(lv, lv[1:])) or any(abs(x) > 0.5 for x in off):
+                bad.append(f"{pos_name(HIGH, i)}: steps " + " / ".join(f"{b - a:+.2f}" for a, b in zip(lv, lv[1:]))
+                           + " dB, against what was removed " + " / ".join(f"{x:+.2f}" for x in off) + " dB")
+            if lv[-1] - lv[2] < 3.0:
+                short.append(f"{pos_name(HIGH, i)} {lv[-1] - lv[2]:+.2f} dB")
+        check("M8b HIGH 5k / 10k, pink noise, 1 -> 3 -> 6 -> 9 -> 12 dB: the harmonics grow at every step, as much as what the shelf "
+              "removed grows (within 0.5 dB)", not bad, "; ".join(bad))
+        r6, r12 = 1 - 10 ** (-6 / 20), 1 - 10 ** (-12 / 20)
+        check(f"M8b ... and from 6 to 12 dB by at least 3 dB (1 - 10^(-cut/20) goes {r6:.3f} -> {r12:.3f}: {db(r12 / r6):+.1f} dB)",
+              not short, ", ".join(short))
+        print(f"   the same with white noise (more top than pink noise; not checked): where what the shelf removed outgrows "
+              f"{HIGH_MAX_GAIN:g} times the octave below the corner, the harmonics grow less than it")
+        for i in (0, 1):
+            levels("white", i)
         print("   a 5 kHz tone alone (-12 dBFS) through HIGH 10k, relative to the tone going in:  cut | 5 kHz | 10 kHz")
         h = []
         for cut, k in tone:

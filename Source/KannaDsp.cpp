@@ -19,6 +19,11 @@ namespace
     constexpr double kEnvFloor = 1.0e-4;      // -80 dBFS: below it the harmonics fade out instead of following the level
     constexpr double kShaperReleaseS = 0.300, kSqS = 0.030;
     constexpr double kHighReleaseS = 0.050, kGateS = 0.030;
+    // HIGH brings its carrier up to the level of what was removed, to at most 3 times (+9.5 dB) the carrier's own
+    // level. On pink noise that leaves the harmonics growing with the cut as much as the removed part, all the way
+    // to 12 dB (M8b in tests/check_kanna.py); with nothing but hiss above the corner the carrier is only what leaks
+    // through its filters, and the limit keeps what that adds at least 62 dB under the input (M14)
+    constexpr double kHighMaxGain = 3.0;
 
     // the two high-passes after the waveshaper (at 1.5x the source frequency) take this much off the harmonics
     constexpr double kPostHp2nd = 0.7597, kPostHp3rd = 0.9412;
@@ -503,7 +508,7 @@ void Engine::processBand (int band, double* const* io, int n) noexcept
 
         if (high)
         {
-            // as much of the carrier as was removed above the corner: min (carrier level, removed level)
+            // the carrier at the level of what was removed: removed level / carrier level, at most kHighMaxGain
             double pc = 0.0, pd = 0.0;
             for (int c = 0; c < nCh; ++c)
             {
@@ -512,7 +517,7 @@ void Engine::processBand (int band, double* const* io, int n) noexcept
             }
             bd.envC = juce::jmax (bd.envC * relHigh, pc);
             bd.envD = juce::jmax (bd.envD * relHigh, pd);
-            const double ratio = juce::jmin (1.0, bd.envD / juce::jmax (bd.envC, 1.0e-6));
+            const double ratio = juce::jmin (kHighMaxGain, bd.envD / juce::jmax (bd.envC, 1.0e-6));
             bd.gate += aGate * (ratio - bd.gate);
             for (int c = 0; c < nCh; ++c)
                 mat[c][i] = (float) (bd.gate * pre[c]);

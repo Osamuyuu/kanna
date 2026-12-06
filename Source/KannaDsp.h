@@ -89,7 +89,7 @@ private:
         double cutCur = 0.0, cutTarget = 0.0, cutStep = 0.0;
         int rampLeft = 0, zeroRun = 0;
         double env = 0.0, sq[kMaxChannels] {};            // waveshaper
-        double envC = 0.0, envD = 0.0, gate = 0.0;        // HIGH: carrier and removed-part followers, their ratio
+        double envC = 0.0, envD = 0.0, gate = 0.0;        // HIGH: carrier and removed-part followers, their ratio (capped)
         double shaperC2 = 0.0, shaperC3 = 0.0;
     };
 

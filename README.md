@@ -6,8 +6,8 @@
 **Kanna** (鉋, a Japanese hand plane: it takes off a thin shaving and leaves the surface smooth) is a
 three-band EQ that only cuts. Each band takes what it removed and turns it into a little 2nd and 3rd
 harmonic that is added back after the EQ, so a cut thins the sound less than the same curve alone.
-No cut, no harmonics; the deeper the cut, the more of them (HIGH only up to what the octave below its
-corner holds, see *Things to know*). The harmonics and the panel take after
+No cut, no harmonics; the deeper the cut, the more of them (HIGH within a limit set by the octave below
+its corner, see *Things to know*). The harmonics and the panel take after
 vintage passive tube program equalizers; Kanna is not a copy of any of them.
 
 - Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
@@ -72,8 +72,9 @@ counts, however quick), drag, or wheel (one position per notch, or per swipe on 
    At 0 dB this is nothing, so there is nothing to make harmonics from.
 3. **LOW and MID** take one octave of the removed part around the band's frequency and make its 2nd and
    3rd harmonic. **HIGH** is different: the harmonics of what a 5 k / 10 k shelf removes are above
-   hearing, so it takes the octave just below the corner instead, makes its 2nd harmonic (which lands
-   where the shelf cut), and as much of it as was removed.
+   hearing, so it takes the octave just below the corner instead, brings it up to the level of what was
+   removed (to at most three times, +9.5 dB, its own level) and makes its 2nd harmonic, which lands where
+   the shelf cut.
 4. **Waveshaper.** The material is divided by its own envelope, so the ratio does not depend on the level:
    a steady tone gets a 2nd harmonic of 6 % (LOW, MID) or 4 % (HIGH) and a 3rd of 2 % (LOW) or 1.5 % (MID)
    of the removed part. Two high-passes after the shaper remove DC and difference tones. It runs at
@@ -95,14 +96,21 @@ With nothing cut, Output at 0 dB and the lever up, the output is the input bit f
 Things to know: the ratio is the same at any level (down to −80 dBFS of removed signal), unlike hardware
 whose distortion grows with level. Two notes also make a sum tone, and two notes far outside the band's
 octave leave a difference tone (measured: 400 + 1300 Hz through MID 700 at 6 dB gives a sum tone 34 dB and a
-difference tone 42 dB under each note). HIGH adds the smaller of two things, what the shelf removed and what
-the octave below its corner holds, so on broadband material its harmonics stop growing once more is removed
-than that octave holds (pink noise, harmonics relative to the input at 1 / 3 / 6 / 9 / 12 dB of cut: 5 k
-−59.5 / −50.7 / −46.9 / −46.7 / −46.7 dB, 10 k −63.3 / −54.3 / −49.1 / −47.3 / −47.0 dB). And because a
-first-order shelf already takes a little off well below its corner, a tone in that octave gets a 2nd
-harmonic even with nothing above it (5 kHz alone through HIGH 10 k at 12 dB: the tone drops 2.6 dB and
-10 kHz appears 34 dB under it). Both are measured by M8b in `tests/check_kanna.py`. The harmonics pass
-through the oversampling filters and are not delay compensated; the EQ itself has no delay.
+difference tone 42 dB under each note). HIGH lifts the octave below its corner by at most three times
+(+9.5 dB), so that an octave holding next to nothing, only noise or what leaks into it from above the corner,
+is not blown up (with nothing but hiss above 10 kHz, what HIGH 10 k adds at 12 dB stays at least 62 dB under
+the input). Up to that limit its harmonics grow with the cut as much as the removed part does, and pink noise
+stays within it all the way to 12 dB (harmonics relative to the input at 1 / 3 / 6 / 9 / 12 dB of cut: 5 k
+−59.5 / −50.7 / −45.6 / −43.0 / −41.4 dB, 10 k −63.3 / −54.3 / −49.1 / −46.3 / −44.5 dB). From 6 to 12 dB
+that is 4.2 and 4.6 dB more, a little more than the 3.5 dB by which the part removed far above the corner
+grows (1 − 10^(−cut/20) goes from 0.50 to 0.75), because a first-order shelf reaches further below its corner
+the deeper it cuts. Material with more top can reach the limit: through HIGH 5 k, the harmonics of white
+noise grow 2.2 dB from 6 to 12 dB while what the shelf removes grows 3.8 dB. And because a first-order shelf
+already takes a little off well below its corner, a tone in that octave gets a 2nd harmonic even with
+nothing above it (5 kHz alone through HIGH 10 k at 12 dB: the tone drops 2.6 dB and 10 kHz appears 34 dB
+under it). These are measured by M8b (at 48 kHz) and M14 (hiss, at 44.1, 48 and 96 kHz) in
+`tests/check_kanna.py`. The harmonics pass through the oversampling filters and are not delay compensated;
+the EQ itself has no delay.
 
 `tests/check_kanna.py` measures the built plug-in in a host (`KannaHost`): no cut = bit-exact, latency,
 every curve against its analogue prototype, harmonic amounts against the cut (and against a Python model
