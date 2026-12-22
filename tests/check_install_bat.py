@@ -225,6 +225,17 @@ with tempfile.TemporaryDirectory(prefix="kanna_bat_") as work:
                 out = run(bat, "/nopause")
                 check("  ... released, the same script does its work",
                       ("[OK] Installed" in out and state(dst) == new_state) if kind == 0 else ("[OK] Removed" in out and state(dst) is None), last(out))
+    # a plug-in file copied there by hand can be read-only: that is not "in use"
+    for layout, name in (("folder", "the bundle folder"), ("file", "one file")):
+        for kind, what in ((0, "installer"), (1, "uninstaller")):
+            bat, dst, marker = make(work, script(kind), admin)
+            f = installed(dst, layout)
+            os.chmod(f, 0o444)
+            out = run(bat, "/nopause")
+            if os.path.exists(f):
+                os.chmod(f, 0o666)
+            check(f"{what}, {name} read-only: the script does its work",
+                  ("[OK] Installed" in out and state(dst) == new_state) if kind == 0 else ("[OK] Removed" in out and state(dst) is None), last(out))
     for layout, name in (("file", "one file"), ("empty", "an empty folder")):
         bat, dst, marker = make(work, script(0), admin)
         installed(dst, layout)

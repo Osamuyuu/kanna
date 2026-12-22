@@ -99,15 +99,22 @@ void PointerKnob::mouseDown (const juce::MouseEvent& e)
     // the undo step begins here, not when the editor hears of the click: Alt + click resets the knob right in
     // Slider::mouseDown
     if (hooks.begin) hooks.begin();
-    lastPos = fedPos = e.position;
+    downPos = lastPos = fedPos = e.position;
+    downProportion = valueToProportionOfLength (getValue());
     juce::Slider::mouseDown (e);
 }
 
 // juce::Slider works the value out from the distance to where the mouse went down. It is handed a position that
 // follows the mouse, by a tenth of each movement while Ctrl (Cmd on a Mac) is down: pressing the key or letting it go
-// in the middle of a drag changes the speed from there on, and the knob never jumps.
+// in the middle of a drag changes the speed from there on, and the knob never jumps. What a drag went past the end stop
+// is dropped before a fine movement: at a tenth of the speed the way back over it would be ten times as long.
 void PointerKnob::mouseDrag (const juce::MouseEvent& e)
 {
+    if (e.mods.isCommandDown())
+    {
+        const double range = getMouseDragSensitivity(), moved = (fedPos.x - downPos.x) + (downPos.y - fedPos.y);
+        fedPos.y += (float) (moved - juce::jlimit (-downProportion * range, (1.0 - downProportion) * range, moved));
+    }
     fedPos += (e.position - lastPos) * (e.mods.isCommandDown() ? kFineDrag : 1.0f);
     lastPos = e.position;
     juce::Slider::mouseDrag (e.withNewPosition (fedPos));

@@ -289,6 +289,9 @@ void KannaAudioProcessor::setStateInformation (const void* data, int sizeInBytes
                     v.setProperty ("value", rp->paramID == pid::tube ? 0.0f : rp->convertFrom0to1 (rp->getDefaultValue()), nullptr);
         apvts.replaceState (tree);
         undoManager.clearUndoHistory();      // loading a project is not something to undo step by step
+        for (size_t k = 0; k < gestureDepth.size(); ++k)     // ... nor is it part of the move of a knob held down meanwhile
+            if (gestureDepth[k] > 0)
+                gestureStart[k] = getParameters()[(int) k]->getValue();
     }
 }
 

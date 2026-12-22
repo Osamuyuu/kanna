@@ -28,6 +28,8 @@ rem loaded keeps the plug-in file locked: then nothing is removed (not the rest 
 set "OLD=%DST%\Contents\x86_64-win\Kanna.vst3"
 if not exist "%DST%\" set "OLD=%DST%"
 if exist "%OLD%" (
+    rem a file copied by hand can be read-only: it could not be opened below either, and is not in use
+    attrib -r "%OLD%" >nul 2>&1
     2>nul ( >>"%OLD%" (call ) ) || goto :removed
 )
 if exist "%DST%\" (rmdir /s /q "%DST%" >nul 2>&1) else (del /f /q "%DST%" >nul 2>&1)

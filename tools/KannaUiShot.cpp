@@ -566,6 +566,19 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             check ("U15 " + name + ": 20 px, then 20 px with Ctrl pressed", mid.first, 20.0f / 250.0f + 20.0f / 2500.0f, 0.003f);
             check1 ("U15 " + name + ": ... without a jump (largest step " + String (mid.second, 4) + ")", mid.second <= 0.007f);
         }
+        // far past the end stop, then Ctrl: the knob comes back at once, not after ten times the way past it
+        {
+            auto& kn = view->mid.cut;
+            param (pid::midCut)->setValueNotifyingHost (0.25f);
+            settle();
+            const auto a = centreOf (kn);
+            kn.mouseDown (mk (kn, a, a, 1, false, left));
+            kn.mouseDrag (mk (kn, a + Point<float> (0.0f, -400.0f), a, 1, true, left));
+            check ("U15 a drag of 400 px: at the end", prop (kn), 1.0f, 0.0f);
+            kn.mouseDrag (mk (kn, a + Point<float> (0.0f, -360.0f), a, 1, true, fine));
+            check ("U15 ... 40 px back with Ctrl: a tenth of 40 px below it", prop (kn), 1.0f - 40.0f / 2500.0f, 0.002f);
+            kn.mouseUp (mk (kn, a + Point<float> (0.0f, -360.0f), a, 1, true, fine));
+        }
         check ("U15 one wheel notch turns BOOST as far as CUT", moved[1][2], moved[0][2], 0.003f);
         setP (pid::midCut, 0.0f);
         setP (pid::midBoost, 0.0f);
@@ -1007,6 +1020,22 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         press (view->undoButton);
         check ("U20 the host sets Output in the middle of a drag; Undo: the drag back", get (pid::lowCut), 0.0f, 0.0f);
         check ("U20 ... Output as the host left it", get (pid::output), 5.0f, 0.001f);
+
+        // a state loaded while a knob is held down: what it changed is not part of the knob's move
+        startAfresh();
+        setP (pid::lowCut, 6.0f);
+        MemoryBlock held;
+        proc->getStateInformation (held);
+        setP (pid::lowCut, 0.0f);
+        settle();
+        knob.mouseDown (mk (knob, c, c, 1, false, left));
+        view->mouseDown (mk (knob, c, c, 1, false, left));
+        proc->setStateInformation (held.getData(), (int) held.getSize());
+        settle();
+        knob.mouseUp (mk (knob, c, c, 1, false, left));
+        view->mouseUp (mk (knob, c, c, 1, false, left));
+        check ("U20 a state loaded while LOW CUT is held: its value", get (pid::lowCut), 6.0f, 0.001f);
+        check1 ("U20 ... the knob let go: nothing to undo", ! view->undoButton.isEnabled() && ! proc->undoManager.canUndo());
 
         startAfresh();
         dragRaw (knob, c, c + Point<float> (0.0f, -60.0f), left);

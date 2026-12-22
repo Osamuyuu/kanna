@@ -42,7 +42,8 @@ private:
     juce::RangedAudioParameter* param = nullptr;
     EditHooks& hooks;
     bool dragging = false;
-    juce::Point<float> lastPos, fedPos;                 // the mouse, and the position the slider is handed instead
+    juce::Point<float> downPos, lastPos, fedPos;        // the mouse (at the press, last), and the position the slider is handed instead
+    double downProportion = 0.0;                        // where the knob was at the press
     std::unique_ptr<juce::SliderParameterAttachment> attachment;
 };
 

@@ -33,6 +33,8 @@ rem otherwise the rest of the installed folder (moduleinfo.json) is replaced aro
 set "OLD=%DST%\%DLL%"
 if exist "%DST%" if not exist "%DST%\" set "OLD=%DST%"
 if exist "%OLD%" (
+    rem a file copied by hand can be read-only: it could not be opened below either, and is not in use
+    attrib -r "%OLD%" >nul 2>&1
     2>nul ( >>"%OLD%" (call ) ) || goto :copied
 )
 if exist "%DST%\" (rmdir /s /q "%DST%" >nul 2>&1) else (if exist "%DST%" del /f /q "%DST%" >nul 2>&1)
