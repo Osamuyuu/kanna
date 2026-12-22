@@ -6,7 +6,7 @@ if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 endif()
 
-project(Kanna VERSION 1.2.0)
+project(Kanna VERSION 1.2.1)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -86,6 +86,9 @@ option(KANNA_BUILD_TOOLS "Build the test host / UI snapshot tools" ON)
 if(KANNA_BUILD_TOOLS)
     juce_add_console_app(KannaHost PRODUCT_NAME "KannaHost")
     target_sources(KannaHost PRIVATE tools/KannaHost.cpp)
+    if(WIN32)
+        target_sources(KannaHost PRIVATE tools/KannaToolArgs.cpp)
+    endif()
     target_compile_definitions(KannaHost PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
                                JUCE_MODAL_LOOPS_PERMITTED=1)
     if(APPLE)
@@ -98,6 +101,9 @@ if(KANNA_BUILD_TOOLS)
 
     juce_add_console_app(KannaUiShot PRODUCT_NAME "KannaUiShot")
     target_sources(KannaUiShot PRIVATE tools/KannaUiShot.cpp ${KANNA_SOURCES})
+    if(WIN32)
+        target_sources(KannaUiShot PRIVATE tools/KannaToolArgs.cpp)
+    endif()
     target_compile_definitions(KannaUiShot PRIVATE "JucePlugin_Name=\"Kanna\"" "JucePlugin_VersionString=\"${PROJECT_VERSION}\""
                                JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_compile_options(KannaUiShot PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)

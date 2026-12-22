@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "PluginProcessor.h"
@@ -24,8 +26,13 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
 
+    std::array<ValueBox*, 8> valueBoxes() noexcept
+    {
+        return { &low.value, &mid.value, &high.value, &low.boostValue, &mid.boostValue, &high.boostValue, &harmValue, &outputValue };
+    }
+
     // settings menu: public so the UI test can build and answer it without opening a window
-    juce::PopupMenu createSettingsMenu() const;
+    juce::PopupMenu createSettingsMenu();
     void settingsMenuChosen (int);
     juce::String hintFor (juce::Component*) const;
     static juce::String defaultHint();

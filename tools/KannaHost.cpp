@@ -30,10 +30,16 @@
 #include <cmath>
 #include <iostream>
 #include <random>
+#include <string>
+#include <vector>
 
 using namespace juce;
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
+
+#if JUCE_WINDOWS
+std::vector<std::string> kannaToolArguments();   // tools/KannaToolArgs.cpp: the command line as UTF-8 (main()'s argv is in the system code page)
+#endif
 
 // The programs (presets) the plug-in offers a host, as "count:name|name...". An Audio Unit: its factory presets, which
 // JUCE's Audio Unit hosting lists. A VST3: the program lists of its unit info, asked directly, because JUCE's VST3
@@ -170,9 +176,12 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
     {
         // VST3 parameter changes reach the processor with the next process call:
         // run one silent block, then prepare again so processing starts from the final settings
+        // (releaseResources() first: JUCE's VST3 hosting ignores a prepareToPlay() with the same rate and block size
+        //  while the plug-in is active, and the render would start with the ramps half way)
         MidiBuffer m;
         if (dbl) { AudioBuffer<double> s (nCh, block); s.clear(); inst->processBlock (s, m); }
         else     { AudioBuffer<float> s (nCh, block);  s.clear(); inst->processBlock (s, m); }
+        inst->releaseResources();
         inst->prepareToPlay (sr, block);
     }
 
@@ -246,14 +255,16 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
     File outFile (outPath);
     outFile.deleteFile();
     {
-        std::unique_ptr<OutputStream> os = std::make_unique<FileOutputStream> (outFile);
+        auto file = std::make_unique<FileOutputStream> (outFile);
+        if (! file->openedOk()) { say ("cannot write " + outPath); return 6; }
+        std::unique_ptr<OutputStream> os = std::move (file);
         WavAudioFormat wav;
         auto writer = wav.createWriterFor (os, AudioFormatWriterOptions{}.withSampleRate (sr)
                                                                          .withNumChannels (nCh)
                                                                          .withBitsPerSample (32)
                                                                          .withSampleFormat (AudioFormatWriterOptions::SampleFormat::floatingPoint));
         if (writer == nullptr) { say ("cannot write " + outPath); return 6; }
-        writer->writeFromAudioSampleBuffer (out, 0, len);
+        if (! writer->writeFromAudioSampleBuffer (out, 0, len) || ! writer->flush()) { say ("cannot write " + outPath); return 6; }
     }
 
     if (editorTest)
@@ -326,15 +337,18 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
     }
 
     String names, values;
+    int labels = 0;      // parameters with a unit of their own (VST3: the units field), which their texts already end in
     for (auto* p : inst->getParameters())
     {
+        if (p->getLabel().isNotEmpty())
+            ++labels;
         names << p->getName (100) << "|";
         values << p->getCurrentValueAsText() << "|";
     }
     say ("RESULT latency=" + String (inst->getLatencySamples()) + " nonfinite=" + String (nonFinite)
          + " xrt=" + String (len / sr * 1000.0 / ms, 1) + " statemism=" + String (mism)
          + " nparams=" + String (inst->getParameters().size()) + " double=" + String (dbl ? 1 : 0)
-         + " tail=" + String (inst->getTailLengthSeconds(), 3)
+         + " tail=" + String (inst->getTailLengthSeconds(), 3) + " labels=" + String (labels)
          + " programs=" + programList (*inst).replaceCharacter (' ', '_')
          + " names=" + names.replaceCharacter (' ', '_')
          + " values=" + values.replaceCharacter (' ', '_'));
@@ -342,15 +356,24 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
     return 0;
 }
 
-int main (int argc, char* argv[])
+int main ([[maybe_unused]] int mainArgc, [[maybe_unused]] char* mainArgv[])
 {
     ScopedJuceInitialiser_GUI init;
+    StringArray argv;
+   #if JUCE_WINDOWS
+    for (const auto& s : kannaToolArguments())
+        argv.add (String::fromUTF8 (s.c_str()));
+   #else
+    for (int i = 0; i < mainArgc; ++i)
+        argv.add (String::fromUTF8 (mainArgv[i]));
+   #endif
+    const int argc = argv.size();
     if (argc < 4)
     {
         say ("usage: KannaHost plugin in.wav out.wav [options]   |   KannaHost plugin --batch jobs.txt");
         return 1;
     }
-    const String pluginPath (argv[1]);
+    const String pluginPath = argv[1];
 
     AudioFormatManager afm;
     afm.registerBasicFormats();
@@ -364,10 +387,10 @@ int main (int argc, char* argv[])
     say ("format: " + types[0]->pluginFormatName + " | " + types[0]->name + " | vendor " + types[0]->manufacturerName
          + " | version " + types[0]->version + " | category " + types[0]->category);
 
-    if (String (argv[2]) == "--batch")
+    if (argv[2] == "--batch")
     {
         StringArray lines;
-        File (String (argv[3])).readLines (lines);
+        File (argv[3]).readLines (lines);
         int failed = 0, n = 0;
         for (const auto& line : lines)
         {

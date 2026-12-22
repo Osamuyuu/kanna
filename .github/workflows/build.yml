@@ -41,7 +41,11 @@ jobs:
           cp -R build/Kanna_artefacts/Release/VST3/Kanna.vst3 ~/Library/Audio/Plug-Ins/VST3/
           killall -9 AudioComponentRegistrar || true
           sleep 2
-          lipo -info build/Kanna_artefacts/Release/VST3/Kanna.vst3/Contents/MacOS/Kanna
+          # both slices in both plug-ins (lipo -info alone also exits 0 for a single-architecture file)
+          for b in build/Kanna_artefacts/Release/VST3/Kanna.vst3/Contents/MacOS/Kanna build/Kanna_artefacts/Release/AU/Kanna.component/Contents/MacOS/Kanna; do
+            lipo -info "$b"
+            lipo "$b" -verify_arch arm64 x86_64
+          done
 
       - name: Apple Audio Unit validation (auval)
         run: auval -v aufx Knn1 Rply

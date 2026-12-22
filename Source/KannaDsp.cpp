@@ -850,6 +850,7 @@ void Engine::processBand (int band, double* const* io, int n) noexcept
         if (high)
         {
             // the carrier at the level of what was removed: removed level / carrier level, at most kHighMaxGain
+            // (one gain for all channels, from the louder one)
             double pc = 0.0, pd = 0.0;
             for (int c = 0; c < nCh; ++c)
             {
@@ -873,7 +874,8 @@ void Engine::processBand (int band, double* const* io, int n) noexcept
 
 /*  Material -> harmonics, in place. Divided by the material's own envelope, so a steady sine of any level
     gets a 2nd harmonic of c2 and a 3rd of c3 times its amplitude; the 3 s sq term takes the fundamental
-    that the cube makes back out; the two high-passes remove DC, the envelope and difference tones. */
+    that the cube makes back out; the two high-passes remove DC, the envelope and difference tones.
+    The envelope is one per band, taken from the louder channel: the quieter one gets less (README, "Things to know"). */
 void Engine::shapeBand (int band, float* const* s, int n) noexcept
 {
     auto& bd = bands[band];

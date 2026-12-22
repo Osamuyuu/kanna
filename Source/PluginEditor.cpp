@@ -4,7 +4,7 @@ using namespace kanna;
 
 namespace
 {
-    constexpr int kMenuThemeSakura = 1, kMenuThemeDark = 2, kMenuScaleBase = 10;
+    constexpr int kMenuThemeSakura = 1, kMenuThemeDark = 2, kMenuScaleBase = 10, kMenuVersion = 99;
 
     juce::Rectangle<int> box (float x, float y, float w, float h)
     {
@@ -35,11 +35,7 @@ MainView::MainView (KannaAudioProcessor& p)
 {
     // an edit without a mouse click around it (typed value, wheel) is framed by these
     hooks.begin = [this] { proc.beginUserAction(); };
-    hooks.end = [this]
-    {
-        proc.endUserAction();
-        refreshUndoButtons();
-    };
+    hooks.end = [this] { refreshUndoButtons(); };
     hooks.wheel = [this] (juce::Component* c)
     {
         if (c != wheelTarget || proc.getUserActionCount() != wheelAction)
@@ -60,6 +56,9 @@ MainView::MainView (KannaAudioProcessor& p)
                                                               &undoButton, &redoButton, &gearButton, &hintLabel, &versionLabel })
         addAndMakeVisible (c);
     meter.setInterceptsMouseClicks (true, false);
+    // no button keeps the keyboard after a click: Enter would press it again instead of reaching the host
+    for (auto* b : std::initializer_list<juce::Button*> { &undoButton, &redoButton, &gearButton })
+        b->setWantsKeyboardFocus (false);
 
     undoButton.onClick = [this]
     {
@@ -138,11 +137,13 @@ MainView::MainView (KannaAudioProcessor& p)
     applyTheme();
     refreshUndoButtons();
     hintLabel.setText (defaultHint(), juce::dontSendNotification);
+    lastBlocks = proc.blockCount.load();        // what was heard while no window was open is not shown as heard now
     startTimerHz (30);
 }
 
 MainView::~MainView()
 {
+    juce::PopupMenu::dismissAllActiveMenus();   // (an open settings menu is drawn with this window's look)
     stopTimer();
     theme->removeChangeListener (this);
     removeMouseListener (this);
@@ -191,7 +192,7 @@ void MainView::applyTheme()
     if (auto* lf = dynamic_cast<KannaLookAndFeel*> (&getLookAndFeel()))
         lf->applyPalette (p);
     sendLookAndFeelChange();
-    for (auto* v : { &low.value, &mid.value, &high.value, &low.boostValue, &mid.boostValue, &high.boostValue, &harmValue, &outputValue })
+    for (auto* v : valueBoxes())
         v->applyThemeColours();
     hintLabel.setColour (juce::Label::textColourId, p.barText);
     versionLabel.setColour (juce::Label::textColourId, p.barText.withAlpha (0.75f));
@@ -199,22 +200,11 @@ void MainView::applyTheme()
     repaint();
 }
 
-// Every click anywhere in the editor is one undo step: what was pending is written down first, and the edit
-// is written down again when the button comes up (JUCE calls these after the control's own handlers).
+// Every click anywhere in the editor is one undo step (JUCE calls these after the control's own handlers).
 void MainView::mouseDown (const juce::MouseEvent&) { proc.beginUserAction(); }
-
-void MainView::mouseUp (const juce::MouseEvent&)
-{
-    proc.endUserAction();
-    refreshUndoButtons();
-}
-
+void MainView::mouseUp (const juce::MouseEvent&) { refreshUndoButtons(); }
 // a double-click (reset to default) arrives after the second mouse-up
-void MainView::mouseDoubleClick (const juce::MouseEvent&)
-{
-    proc.endUserAction();
-    refreshUndoButtons();
-}
+void MainView::mouseDoubleClick (const juce::MouseEvent&) { refreshUndoButtons(); }
 
 void MainView::refreshUndoButtons()
 {
@@ -223,10 +213,11 @@ void MainView::refreshUndoButtons()
 }
 
 //==============================================================================
-juce::PopupMenu MainView::createSettingsMenu() const
+juce::PopupMenu MainView::createSettingsMenu()
 {
     const auto cur = currentTheme();
     juce::PopupMenu m;
+    m.setLookAndFeel (&getLookAndFeel());       // (a menu does not take it over from the button it belongs to)
     m.addSectionHeader ("Theme");
     m.addItem (kMenuThemeSakura, "Sakura", true, cur == ThemeId::Sakura);
     m.addItem (kMenuThemeDark, "Dark", true, cur == ThemeId::Dark);
@@ -235,6 +226,8 @@ juce::PopupMenu MainView::createSettingsMenu() const
     for (int i = 0; i < (int) std::size (kScales); ++i)
         m.addItem (kMenuScaleBase + i, juce::String (juce::roundToInt (kScales[i] * 100.0f)) + " %", true,
                    std::abs (theme->getScale() - kScales[i]) < 0.01f);
+    m.addSeparator();
+    m.addItem (kMenuVersion, versionLabel.getText(), false);
     return m;
 }
 
@@ -310,6 +303,8 @@ void MainView::timerCallback()
     }
     meter.tick (dt);
 
+    for (auto* v : valueBoxes())
+        v->refreshIfStale();
     refreshUndoButtons();
     auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
     hintLabel.setText (hintFor (under != nullptr && (under == this || isParentOf (under)) ? under : nullptr), juce::dontSendNotification);

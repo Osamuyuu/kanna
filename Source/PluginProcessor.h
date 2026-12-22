@@ -6,11 +6,12 @@
 #include "KannaDsp.h"
 #include "Params.h"
 
-class KannaAudioProcessor : public juce::AudioProcessor
+class KannaAudioProcessor : public juce::AudioProcessor,
+                            private juce::AudioProcessorListener
 {
 public:
     KannaAudioProcessor();
-    ~KannaAudioProcessor() override = default;
+    ~KannaAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -41,11 +42,11 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
     juce::AudioProcessorParameter* getBypassParameter() const override;
 
-    // Undo. The parameter values reach the undo history through a timer of JUCE's; these write them down
-    // at once, so an edit can be undone the moment it ends (message thread only).
-    void flushEdits();
-    void beginUserAction();          // on mouse down: finish what is pending, start a new undo step
-    void endUserAction();            // on mouse up: the edit just made is now undoable
+    // Undo (message thread only): what is done in this window, and only that. Every control of the window moves its
+    // parameter inside a gesture, and an action (the value before and after) is recorded when the gesture ends, so an
+    // edit can be undone the moment it is made. What the host changes (automation, its bypass button, a controller) has
+    // no gesture: it is not recorded, not undone, and costs no Redo.
+    void beginUserAction();          // on mouse down, before a typed value or a run of wheel steps: a new undo step
     int getUserActionCount() const noexcept { return userActions; }   // goes up with every beginUserAction()
     void undo();
     void redo();
@@ -64,6 +65,15 @@ public:
     std::atomic<juce::uint32> blockCount { 0 };       // bumped after every block: the displays only move on new audio
 
 private:
+    struct ParamAction;
+    void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+    void audioProcessorChanged (juce::AudioProcessor*, const juce::AudioProcessorListener::ChangeDetails&) override {}
+    void audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int parameterIndex) override;
+    void audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int parameterIndex) override;
+    bool isUserGesture (int parameterIndex) const;
+    std::vector<float> gestureStart;        // per parameter: its value when the gesture under way began ...
+    std::vector<int> gestureDepth;          // ... and how many are open
+
     template <typename Float> void processAny (juce::AudioBuffer<Float>&);
     kanna::EngineParams readParams() const noexcept;
     void publishMeters() noexcept;

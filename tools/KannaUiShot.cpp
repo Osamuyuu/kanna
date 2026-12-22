@@ -7,7 +7,11 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <cmath>
+#include <functional>
 #include <iostream>
+#include <limits>
+#include <string>
+#include <vector>
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
@@ -16,6 +20,10 @@ using namespace juce;
 using namespace kanna;
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
+
+#if JUCE_WINDOWS
+std::vector<std::string> kannaToolArguments();   // tools/KannaToolArgs.cpp: the command line as UTF-8 (main()'s argv is in the system code page)
+#endif
 
 // the processor's clock in the reset() tests below: they move it on themselves
 static uint32 testNowMs = 0;
@@ -144,11 +152,19 @@ struct Stage : Component
     ComponentPeer* createNewPeer (const DesktopWindowOptions&) override { return new FakePeer (*this); }
 };
 
-int main (int argc, char* argv[])
+int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
 {
     ScopedJuceInitialiser_GUI init;
-    if (argc < 2) { say ("usage: KannaUiShot out_prefix [settle ms]"); return 1; }
-    const String prefix (argv[1]);
+    StringArray args;
+   #if JUCE_WINDOWS
+    for (const auto& s : kannaToolArguments())
+        args.add (String::fromUTF8 (s.c_str()));
+   #else
+    for (int i = 0; i < argc; ++i)
+        args.add (String::fromUTF8 (argv[i]));
+   #endif
+    if (args.size() < 2) { say ("usage: KannaUiShot out_prefix [settle ms]"); return 1; }
+    const String prefix = args[1];
 
     // the settings the test saves go to a temp file, never to the user's real settings
     const File realSettings = ThemeManager::getSettingsFile();
@@ -193,7 +209,7 @@ int main (int argc, char* argv[])
     };
     // how long the message loop runs after each action; "KannaUiShot prefix 5" squeezes it to show that nothing
     // depends on timers having had time to fire (a slow or busy machine)
-    const int settleMs = argc > 2 ? jmax (1, String (argv[2]).getIntValue()) : 60;
+    const int settleMs = args.size() > 2 ? jmax (1, args[2].getIntValue()) : 60;
     auto settle = [&] { MessageManager::getInstance()->runDispatchLoopUntil (settleMs); view->runTimerNow(); };
     auto param = [&] (const String& id) { return proc->apvts.getParameter (id); };
     auto setP = [&] (const String& id, float v) { auto* p = param (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
@@ -320,7 +336,13 @@ int main (int argc, char* argv[])
         check1 ("first open: Sakura theme", currentTheme() == ThemeId::Sakura);
         check1 ("first open: Undo and Redo greyed out", ! view->undoButton.isEnabled() && ! view->redoButton.isEnabled());
         check1 ("first open: default hint in the hint bar", view->hintLabel.getText() == MainView::defaultHint());
-        check1 ("version in the hint bar", view->versionLabel.getText() == "Kanna 1.2.0");
+        check1 ("version in the hint bar", view->versionLabel.getText() == "Kanna " JucePlugin_VersionString);
+        // nothing in the window keeps the keyboard after a click (Enter would press a button instead of reaching the host)
+        int keep = 0;
+        for (auto* c : view->getChildren())
+            if (c->getWantsKeyboardFocus())
+                ++keep;
+        check ("no button, knob, lever or value box wants the keyboard focus", (float) keep, 0.0f, 0.0f);
         for (int b = 0; b < kNumBands; ++b)
             check ("first open: lamp " + String (b) + " off", view->module (b).lamp.getBrightness(), 0.0f, 0.0f);
     }
@@ -367,6 +389,38 @@ int main (int argc, char* argv[])
         check1 ("  and the box shows -5.0 dB again", m.value.getText() == "-5.0 dB");
         typeInto (m.value, "0 dB");
         check ("typed 0 dB is still a value", get (pid::lowCut), 0.0f, 0.0f);
+        // a comma is a decimal point; the minus sign of a text editor is one too
+        typeInto (m.value, "3,5");
+        check ("typed 3,5 into LOW CUT = 3.5 dB", get (pid::lowCut), 3.5f, 0.001f);
+        typeInto (view->outputValue, "-0,5");
+        check ("typed -0,5 into OUTPUT = -0.5 dB", get (pid::output), -0.5f, 0.001f);
+        typeInto (view->outputValue, String::charToString ((juce_wchar) 0x2212) + "3.5 dB");
+        check ("typed U+2212 3.5 dB into OUTPUT = -3.5 dB", get (pid::output), -3.5f, 0.001f);
+        typeInto (view->harmValue, "50,5");
+        check ("typed 50,5 into HARMONICS = 50.5 %", get (pid::harm), 50.5f, 0.01f);
+        typeInto (m.boostValue, "1,5");
+        check ("typed 1,5 into LOW BOOST = 1.5 dB", get (pid::lowBoost), 1.5f, 0.001f);
+        setP (pid::lowBoost, 0.0f);
+        // automation moves the parameter while a value for it is being typed: the box stays open and the typed value counts
+        m.value.showEditor();
+        if (auto* te = m.value.getCurrentTextEditor())
+            te->setText ("4.2", false);
+        setP (pid::lowCut, 9.0f);
+        settle();
+        check1 ("LOW CUT moved by the host while a value is typed: the text box stays",
+                m.value.isBeingEdited() && m.value.getCurrentTextEditor()->getText() == "4.2");
+        m.value.hideEditor (false);
+        check ("  ... Enter: the typed value", get (pid::lowCut), 4.2f, 0.001f);
+        check1 ("  ... in the box", m.value.getText() == "-4.2 dB");
+        m.value.showEditor();
+        if (auto* te = m.value.getCurrentTextEditor())
+            te->setText ("1", false);
+        setP (pid::lowCut, 8.0f);
+        m.value.hideEditor (true);       // what Esc does
+        settle();
+        check ("  ... Esc: the host's value stays", get (pid::lowCut), 8.0f, 0.001f);
+        check1 ("  ... and is shown", m.value.getText() == "-8.0 dB");
+        setP (pid::lowCut, 0.0f);
         doubleClickRaw (view->harmKnob, centreOf (view->harmKnob));
         doubleClickRaw (view->outputKnob, centreOf (view->outputKnob));
         check ("double-click HARMONICS = 100 %", get (pid::harm), 100.0f, 0.0f);
@@ -482,8 +536,36 @@ int main (int argc, char* argv[])
              + ", one wheel notch " + String (moved[0][2], 4) + " / " + String (moved[1][2], 4) + " of the travel");
         check ("U15 a 40 px drag turns BOOST as far as CUT (of the travel)", moved[1][0], moved[0][0], 0.003f);
         check ("U15 ... 40 / 250 of the travel", moved[1][0], 40.0f / 250.0f, 0.003f);
-        check1 ("U15 Ctrl + drag turns both much less (fine: under a tenth of the plain drag, and not nothing)",
-                moved[0][1] > 0.0f && moved[1][1] > 0.0f && moved[0][1] < 0.1f * moved[0][0] && moved[1][1] < 0.1f * moved[1][0]);
+        for (int k = 0; k < 2; ++k)
+            check ("U15 Ctrl + drag 40 px on " + String (k == 0 ? "CUT" : "BOOST") + ": a tenth of that", moved[k][1], 40.0f / 2500.0f, 0.002f);
+        // ... however the mouse delivers it, and with the key pressed in the middle of a drag: slower from there on, no jump
+        const ModifierKeys fine (ModifierKeys::leftButtonModifier | ModifierKeys::commandModifier);
+        for (int k = 0; k < 2; ++k)
+        {
+            auto& kn = k == 0 ? view->mid.cut : view->mid.boost;
+            const String name (k == 0 ? "CUT" : "BOOST");
+            auto pixelByPixel = [&] (int fineFrom)
+            {
+                param (k == 0 ? pid::midCut : pid::midBoost)->setValueNotifyingHost (0.25f);
+                settle();
+                const auto a = centreOf (kn);
+                const float p0 = prop (kn);
+                float last = p0, largest = 0.0f;
+                kn.mouseDown (mk (kn, a, a, 1, false, fineFrom == 0 ? fine : left));
+                for (int j = 1; j <= 40; ++j)
+                {
+                    kn.mouseDrag (mk (kn, a + Point<float> (0.0f, (float) -j), a, 1, true, j > fineFrom ? fine : left));
+                    largest = jmax (largest, std::abs (prop (kn) - last));
+                    last = prop (kn);
+                }
+                kn.mouseUp (mk (kn, a + Point<float> (0.0f, -40.0f), a, 1, true, left));
+                return std::pair<float, float> { prop (kn) - p0, largest };
+            };
+            check ("U15 " + name + ": Ctrl + drag in 40 events of one pixel: the same", pixelByPixel (0).first, 40.0f / 2500.0f, 0.002f);
+            const auto mid = pixelByPixel (20);
+            check ("U15 " + name + ": 20 px, then 20 px with Ctrl pressed", mid.first, 20.0f / 250.0f + 20.0f / 2500.0f, 0.003f);
+            check1 ("U15 " + name + ": ... without a jump (largest step " + String (mid.second, 4) + ")", mid.second <= 0.007f);
+        }
         check ("U15 one wheel notch turns BOOST as far as CUT", moved[1][2], moved[0][2], 0.003f);
         setP (pid::midCut, 0.0f);
         setP (pid::midBoost, 0.0f);
@@ -873,6 +955,175 @@ int main (int argc, char* argv[])
         settle();
     }
 
+    // ================================================================ U20 Undo holds what is done in the window, not what the host changes
+    {
+        auto startAfresh = [&]
+        {
+            for (auto* p : proc->getParameters())
+                p->setValueNotifyingHost (p->getDefaultValue());
+            settle();
+            proc->beginUserAction();
+            proc->undoManager.clearUndoHistory();
+            view->refreshUndoButtons();
+        };
+        auto& knob = view->low.cut;
+        const auto c = centreOf (knob);
+        auto units = [&] { return proc->undoManager.getNumberOfUnitsTakenUpByStoredCommands(); };
+
+        startAfresh();
+        setP (pid::output, 3.0f);
+        setP (pid::bypass, 1.0f);
+        settle();
+        check1 ("U20 the host sets Output and Bypass: nothing to undo", ! view->undoButton.isEnabled() && ! proc->undoManager.canUndo());
+
+        startAfresh();
+        dragRaw (knob, c, c + Point<float> (0.0f, -60.0f), left);
+        const float dragged = get (pid::lowCut);
+        setP (pid::bypass, 1.0f);
+        setP (pid::midCut, 4.0f);
+        settle();
+        const int b0 = gestures.begins, e0 = gestures.ends;
+        press (view->undoButton);
+        check ("U20 a drag, then the host sets Bypass and MID CUT; Undo: the drag back", get (pid::lowCut), 0.0f, 0.0f);
+        check ("U20 ... Bypass as the host left it", get (pid::bypass), 1.0f, 0.0f);
+        check ("U20 ... MID CUT too", get (pid::midCut), 4.0f, 0.001f);
+        check1 ("U20 ... Undo sends the host no gesture (as before)", gestures.begins == b0 && gestures.ends == e0);
+        setP (pid::harm, 50.0f);
+        settle();
+        check1 ("U20 ... the host moves on: Redo stays lit", view->redoButton.isEnabled());
+        press (view->redoButton);
+        check ("U20 ... Redo: the drag again", get (pid::lowCut), dragged, 0.001f);
+        check ("U20 ... HARMONICS as the host left it", get (pid::harm), 50.0f, 0.01f);
+
+        startAfresh();
+        knob.mouseDown (mk (knob, c, c, 1, false, left));
+        view->mouseDown (mk (knob, c, c, 1, false, left));
+        knob.mouseDrag (mk (knob, c + Point<float> (0.0f, -30.0f), c, 1, true, left));
+        setP (pid::output, 5.0f);
+        settle();
+        knob.mouseDrag (mk (knob, c + Point<float> (0.0f, -60.0f), c, 1, true, left));
+        knob.mouseUp (mk (knob, c + Point<float> (0.0f, -60.0f), c, 1, true, left));
+        view->mouseUp (mk (knob, c + Point<float> (0.0f, -60.0f), c, 1, true, left));
+        press (view->undoButton);
+        check ("U20 the host sets Output in the middle of a drag; Undo: the drag back", get (pid::lowCut), 0.0f, 0.0f);
+        check ("U20 ... Output as the host left it", get (pid::output), 5.0f, 0.001f);
+
+        startAfresh();
+        dragRaw (knob, c, c + Point<float> (0.0f, -60.0f), left);
+        typeInto (view->mid.value, "5");
+        for (int k = 0; k < 20; ++k)
+        {
+            setP (pid::output, (float) (k % 7) - 3.0f);
+            settle();
+        }
+        press (view->undoButton);
+        setP (pid::output, -7.0f);
+        settle();
+        check ("U20 two edits, then automation without a pause; Undo: the second", get (pid::midCut), 0.0f, 0.0f);
+        press (view->undoButton);
+        check ("U20 ... Undo: the first", get (pid::lowCut), 0.0f, 0.0f);
+        check1 ("U20 ... nothing left to undo", ! view->undoButton.isEnabled());
+
+        startAfresh();
+        dragRaw (knob, c, c + Point<float> (0.0f, -60.0f), left);
+        const int before = units();
+        for (int k = 0; k < 1000; ++k)
+        {
+            setP (k % 2 == 0 ? pid::output : pid::harm, (float) (k % 11));
+            if (k % 100 == 0)
+                settle();
+        }
+        settle();
+        check ("U20 1000 changes by the host, two parameters in turn: the undo history has not grown", (float) (units() - before), 0.0f, 0.0f);
+
+        // Alt + click resets a knob as it goes down: a step of its own
+        startAfresh();
+        setP (pid::midCut, 6.0f);
+        settle();
+        dragRaw (knob, c, c + Point<float> (0.0f, -60.0f), left);
+        clickRaw (view->mid.cut, centreOf (view->mid.cut), ModifierKeys (ModifierKeys::leftButtonModifier | ModifierKeys::altModifier));
+        check ("U20 a drag on LOW CUT, then Alt + click on MID CUT: its default", get (pid::midCut), 0.0f, 0.0f);
+        press (view->undoButton);
+        check ("U20 ... one Undo: MID CUT back", get (pid::midCut), 6.0f, 0.001f);
+        check1 ("U20 ... the drag still there", get (pid::lowCut) > 0.5f);
+        press (view->undoButton);
+        check ("U20 ... a second Undo: the drag", get (pid::lowCut), 0.0f, 0.0f);
+
+        // a click that changes nothing is no step, and leaves Redo alone
+        clickRaw (knob, c, left);
+        check1 ("U20 ... a click on a knob that moves nothing: no step, Redo still lit", ! view->undoButton.isEnabled() && view->redoButton.isEnabled());
+        startAfresh();
+    }
+
+    // ================================================================ U21 a window opened after loud audio; NaN in a state or from a host
+    {
+        auto p2 = std::make_unique<KannaAudioProcessor>();
+        p2->setPlayConfigDetails (2, 2, sr, block);
+        p2->prepareToPlay (sr, block);
+        auto set2 = [&] (const String& id, float v) { auto* q = p2->apvts.getParameter (id); q->setValueNotifyingHost (q->convertTo0to1 (v)); };
+        auto text2 = [&] (const String& id) { return p2->apvts.getParameter (id)->getCurrentValueAsText(); };
+        int pos = 0;
+        auto feed = [&] (int blocks)
+        {
+            AudioBuffer<float> buf (2, block);
+            MidiBuffer midi;
+            float peak = 0.0f;
+            for (int k = 0; k < blocks; ++k, pos = (pos + block) % (len - block))
+            {
+                for (int ch = 0; ch < 2; ++ch)
+                    buf.copyFrom (ch, 0, signal, ch, pos, block);
+                p2->processBlock (buf, midi);
+                peak = buf.getMagnitude (0, block);
+                if (! std::isfinite (peak))
+                    return -1.0f;
+            }
+            return peak;
+        };
+        set2 (pid::lowFreq, 1.0f);
+        set2 (pid::lowCut, 9.0f);
+        feed (100);
+        {
+            std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditor());
+            auto& v2 = dynamic_cast<KannaAudioProcessorEditor*> (e2.get())->getView();
+            for (int k = 0; k < 5; ++k)
+            {
+                v2.runTimerNow();
+                Thread::sleep (5);
+            }
+            check1 ("U21 a window opened after loud audio: the needle at rest, no reading", ! v2.meter.hasReading() && v2.meter.getAngleDeg() == NeedleMeter::angleFor (0.0f));
+            check1 ("U21 ... LOW's lamp no brighter than for a cut without a signal", v2.low.lamp.getBrightness() <= 0.12f);
+            feed (1);
+            v2.runTimerNow();
+            check1 ("U21 ... the next block: a reading", v2.meter.hasReading());
+        }
+
+        MemoryBlock mb;
+        p2->getStateInformation (mb);
+        auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        int planted = 0;
+        for (auto* e : xml->getChildByName ("KANNA")->getChildWithTagNameIterator ("PARAM"))
+            if (StringArray { pid::lowCut, pid::midBoost, pid::harm, pid::output, pid::tube }.contains (e->getStringAttribute ("id")))
+            {
+                e->setAttribute ("value", "nan");
+                ++planted;
+            }
+        AudioProcessor::copyXmlToBinary (*xml, mb);
+        check ("U21 a state with NaN for five parameters (values planted)", (float) planted, 5.0f, 0.0f);
+        p2->setStateInformation (mb.getData(), (int) mb.getSize());
+        const String texts = text2 (pid::lowCut) + ", " + text2 (pid::midBoost) + ", " + text2 (pid::harm) + ", " + text2 (pid::output) + ", " + text2 (pid::tube)
+                             + ", " + text2 (pid::lowFreq);
+        check1 ("U21 ... the five at their defaults (TUBE off, as for a state without it), the others as saved: " + texts,
+                texts == "0.0 dB, 0.0 dB, 100 %, 0.0 dB, Off, 250 Hz");
+        check1 ("U21 ... there is sound", feed (50) > 0.01f);
+        MemoryBlock again;
+        p2->getStateInformation (again);
+        check1 ("U21 ... the state saved again holds no NaN",
+                ! AudioProcessor::getXmlFromBinary (again.getData(), (int) again.getSize())->toString().containsIgnoreCase ("nan"));
+        for (const auto& id : { pid::midCut, pid::highBoost, pid::harm, pid::output })
+            p2->apvts.getRawParameterValue (id)->store (std::numeric_limits<float>::quiet_NaN());
+        check1 ("U21 NaN set by a host: still sound", feed (50) > 0.01f);
+    }
+
     // ================================================================ U11 / U12 / U5 again, the way JUCE itself delivers the mouse
     // (through a window that exists only in memory: nothing above calls the editor's handlers for it)
     {
@@ -993,6 +1244,37 @@ int main (int argc, char* argv[])
                 realWheel (s, s.knobCentre(), 0.01f, true, false, k == 0 ? 2000 : 10);
             check ("U5 real mouse: the next swipe = the next position", get (pid::lowFreq), 2.0f, 0.0f);
             send ({ -50.0f, -50.0f }, false, 2000);     // the pointer leaves
+
+            // the settings menu, shown inside this window: drawn with the editor's look, in the theme's colours
+            for (int theme : { 2, 1 })
+            {
+                view->settingsMenuChosen (theme);
+                settle();
+                const int children = stage.getNumChildComponents();
+                view->createSettingsMenu().showMenuAsync (PopupMenu::Options().withParentComponent (&stage).withTargetComponent (&view->gearButton), [] (int) {});
+                auto* menu = stage.getNumChildComponents() == children + 1 ? stage.getChildComponent (children) : nullptr;
+                const String name (theme == 2 ? "Dark" : "Sakura");
+                check1 ("U22 " + name + ": the settings menu opens (in this window)", menu != nullptr);
+                if (menu != nullptr)
+                {
+                    check1 ("U22 " + name + ": ... with the editor's look", &menu->getLookAndFeel() == &ed->getLookAndFeel());
+                    check1 ("U22 " + name + ": ... in the theme's colours", menu->findColour (PopupMenu::backgroundColourId) == pal().popupBg
+                                                                               && currentTheme() == (theme == 2 ? ThemeId::Dark : ThemeId::Sakura));
+                }
+                PopupMenu::dismissAllActiveMenus();
+                settle();
+            }
+            {
+                auto menu = view->createSettingsMenu();
+                String last;
+                bool lastEnabled = true;
+                for (PopupMenu::MenuItemIterator it (menu); it.next();)
+                {
+                    last = it.getItem().text;
+                    lastEnabled = it.getItem().isEnabled;
+                }
+                check1 ("U22 the menu's last line is the version, not to be chosen (" + last + ")", last == "Kanna " JucePlugin_VersionString && ! lastEnabled);
+            }
         }
         stage.removeFromDesktop();
         stage.removeChildComponent (ed);
@@ -1363,8 +1645,8 @@ int main (int argc, char* argv[])
         for (PopupMenu::MenuItemIterator it (m); it.next();)
             s << (it.getItem().isSectionHeader ? "#" : "") << it.getItem().text << (it.getItem().isTicked ? "*" : "") << "|";
         say ("    menu: " + s);
-        check1 ("U9 settings menu: Theme (Sakura ticked) and UI Scale (100 % ticked)",
-                s == "#Theme|Sakura*|Dark||#UI Scale|75 %|100 %*|125 %|150 %|200 %|");
+        check1 ("U9 settings menu: Theme (Sakura ticked), UI Scale (100 % ticked), the version",
+                s == "#Theme|Sakura*|Dark||#UI Scale|75 %|100 %*|125 %|150 %|200 %||Kanna " JucePlugin_VersionString "|");
 
         const auto platePixel = [&] { return snapshot (*ed).getPixelAt (540, 250); };
         const auto sakuraPixel = platePixel();

@@ -3,11 +3,41 @@
 
 using namespace kanna;
 
+/** One gesture on one parameter. */
+struct KannaAudioProcessor::ParamAction : juce::UndoableAction
+{
+    ParamAction (KannaAudioProcessor& p, int parameterIndex, float from, float to)
+        : owner (p), index (parameterIndex), before (from), after (to) {}
+
+    bool perform() override
+    {
+        if (done)
+            return set (after);
+        done = true;        // the control has made the change already
+        return true;
+    }
+    bool undo() override { return set (before); }
+
+private:
+    bool set (float v)
+    {
+        auto* p = owner.getParameters()[index];
+        if (p->getValue() != v)
+            p->setValueNotifyingHost (v);
+        return true;
+    }
+
+    KannaAudioProcessor& owner;
+    const int index;
+    const float before, after;
+    bool done = false;
+};
+
 KannaAudioProcessor::KannaAudioProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, &undoManager, "KANNA", createParameterLayout())
+      apvts (*this, nullptr, "KANNA", createParameterLayout())      // (given an UndoManager it would record the host's changes too)
 {
     for (int b = 0; b < kNumBands; ++b)
     {
@@ -20,7 +50,12 @@ KannaAudioProcessor::KannaAudioProcessor()
     rawOutput = apvts.getRawParameterValue (pid::output);
     rawBypass = apvts.getRawParameterValue (pid::bypass);
     rawTube = apvts.getRawParameterValue (pid::tube);
+    gestureStart.assign ((size_t) getParameters().size(), 0.0f);
+    gestureDepth.assign ((size_t) getParameters().size(), 0);
+    addListener (this);
 }
+
+KannaAudioProcessor::~KannaAudioProcessor() { removeListener (this); }
 
 bool KannaAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -31,15 +66,17 @@ bool KannaAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) co
 
 EngineParams KannaAudioProcessor::readParams() const noexcept
 {
+    // a host that sets NaN gets the default: in the filters it would stay for good
+    auto finite = [] (const std::atomic<float>* raw, float otherwise) { const float v = raw->load(); return std::isfinite (v) ? v : otherwise; };
     EngineParams p;
     for (int b = 0; b < kNumBands; ++b)
     {
-        p.freq[b] = juce::roundToInt (rawFreq[b]->load());
-        p.cutDb[b] = (double) rawCut[b]->load();
-        p.boostDb[b] = (double) rawBoost[b]->load();
+        p.freq[b] = juce::roundToInt (finite (rawFreq[b], (float) kDefaultFreq[b]));
+        p.cutDb[b] = (double) finite (rawCut[b], 0.0f);
+        p.boostDb[b] = (double) finite (rawBoost[b], 0.0f);
     }
-    p.harm = (double) rawHarm->load() / 100.0;
-    p.outputDb = (double) rawOutput->load();
+    p.harm = (double) finite (rawHarm, 100.0f) / 100.0;
+    p.outputDb = (double) finite (rawOutput, 0.0f);
     p.bypass = rawBypass->load() > 0.5f;
     p.tube = rawTube->load() > 0.5f;
     return p;
@@ -185,31 +222,35 @@ juce::AudioProcessorEditor* KannaAudioProcessor::createEditor()
 }
 
 //==============================================================================
-void KannaAudioProcessor::flushEdits()
+bool KannaAudioProcessor::isUserGesture (int parameterIndex) const
 {
-    apvts.copyState();      // copying the state is JUCE's public way of writing pending parameter values into it
+    return juce::MessageManager::existsAndIsCurrentThread() && juce::isPositiveAndBelow (parameterIndex, (int) gestureDepth.size())
+        && ! undoManager.isPerformingUndoRedo();
+}
+
+void KannaAudioProcessor::audioProcessorParameterChangeGestureBegin (juce::AudioProcessor*, int parameterIndex)
+{
+    if (isUserGesture (parameterIndex) && gestureDepth[(size_t) parameterIndex]++ == 0)
+        gestureStart[(size_t) parameterIndex] = getParameters()[parameterIndex]->getValue();
+}
+
+void KannaAudioProcessor::audioProcessorParameterChangeGestureEnd (juce::AudioProcessor*, int parameterIndex)
+{
+    if (! isUserGesture (parameterIndex) || gestureDepth[(size_t) parameterIndex] == 0 || --gestureDepth[(size_t) parameterIndex] > 0)
+        return;
+    const float before = gestureStart[(size_t) parameterIndex], after = getParameters()[parameterIndex]->getValue();
+    if (before != after)
+        undoManager.perform (new ParamAction (*this, parameterIndex, before, after));
 }
 
 void KannaAudioProcessor::beginUserAction()
 {
-    flushEdits();
     undoManager.beginNewTransaction();
     ++userActions;
 }
 
-void KannaAudioProcessor::endUserAction() { flushEdits(); }
-
-void KannaAudioProcessor::undo()
-{
-    flushEdits();
-    undoManager.undo();
-}
-
-void KannaAudioProcessor::redo()
-{
-    flushEdits();
-    undoManager.redo();
-}
+void KannaAudioProcessor::undo() { undoManager.undo(); }
+void KannaAudioProcessor::redo() { undoManager.redo(); }
 
 //==============================================================================
 void KannaAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
@@ -241,6 +282,11 @@ void KannaAudioProcessor::setStateInformation (const void* data, int sizeInBytes
                     v.setProperty ("value", rp->paramID == pid::tube ? 0.0f : rp->convertFrom0to1 (rp->getDefaultValue()), nullptr);
                     tree.appendChild (v, nullptr);
                 }
+        // ... and so does one whose saved value is no number: NaN would silence the plug-in and be saved again
+        for (auto v : tree)
+            if (auto* rp = apvts.getParameter (v.getProperty ("id").toString()))
+                if (! std::isfinite ((float) v.getProperty ("value")))
+                    v.setProperty ("value", rp->paramID == pid::tube ? 0.0f : rp->convertFrom0to1 (rp->getDefaultValue()), nullptr);
         apvts.replaceState (tree);
         undoManager.clearUndoHistory();      // loading a project is not something to undo step by step
     }

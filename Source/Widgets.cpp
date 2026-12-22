@@ -83,6 +83,7 @@ PointerKnob::PointerKnob (juce::AudioProcessorValueTreeState& state, const juce:
     attachment = std::make_unique<juce::SliderParameterAttachment> (*param, *this, nullptr);
     setDoubleClickReturnValue (true, defaultValue (param));
     setPopupMenuEnabled (false);
+    setVelocityModeParameters (1.0, 1, 0.0, false);     // (JUCE's Ctrl + drag hardly moves: see mouseDrag)
     onDragStart = [this] { dragging = true; };
     onDragEnd = [this] { dragging = false; };
 }
@@ -91,6 +92,25 @@ PointerKnob::~PointerKnob()
 {
     if (dragging)       // closed in the middle of a drag: the host must not be left with an open gesture
         param->endChangeGesture();
+}
+
+void PointerKnob::mouseDown (const juce::MouseEvent& e)
+{
+    // the undo step begins here, not when the editor hears of the click: Alt + click resets the knob right in
+    // Slider::mouseDown
+    if (hooks.begin) hooks.begin();
+    lastPos = fedPos = e.position;
+    juce::Slider::mouseDown (e);
+}
+
+// juce::Slider works the value out from the distance to where the mouse went down. It is handed a position that
+// follows the mouse, by a tenth of each movement while Ctrl (Cmd on a Mac) is down: pressing the key or letting it go
+// in the middle of a drag changes the speed from there on, and the knob never jumps.
+void PointerKnob::mouseDrag (const juce::MouseEvent& e)
+{
+    fedPos += (e.position - lastPos) * (e.mods.isCommandDown() ? kFineDrag : 1.0f);
+    lastPos = e.position;
+    juce::Slider::mouseDrag (e.withNewPosition (fedPos));
 }
 
 void PointerKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
@@ -114,6 +134,7 @@ ValueBox::ValueBox (juce::AudioProcessorValueTreeState& state, const juce::Strin
     setFont (uiFont (16.0f, true));
     setMinimumHorizontalScale (1.0f);       // never squeezed sideways
     setEditable (false, true, false);
+    setWantsKeyboardFocus (false);          // (setEditable switched it on; while a value is typed the text box has it)
     onTextChange = [this]
     {
         // something without a digit in it (an emptied box, a slip of the keyboard) is not a value: nothing changes
@@ -133,6 +154,9 @@ ValueBox::ValueBox (juce::AudioProcessorValueTreeState& state, const juce::Strin
 
 void ValueBox::refresh()
 {
+    stale = isBeingEdited();
+    if (stale)              // setText() would close the text box and lose what is being typed
+        return;
     setText (param->getCurrentValueAsText(), juce::dontSendNotification);
 }
 

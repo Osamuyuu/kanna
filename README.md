@@ -57,13 +57,14 @@ remove the folder. `tests/check_install_bat.py` runs both on copies that install
 | TUBE | lever up = the tube stage's own harmonics, made from the EQ's output whatever is cut (see *How it works*); on in a new instance, off in a session saved with 1.0 or 1.1; its lamp is lit while it adds them (not while bypassed) |
 | IN | lever down = bypass (the host's bypass) |
 | Meter, lamps | needle: added harmonics, TUBE's included, relative to the output (−60 … −20 dB, 0.1 … 10 %); a lamp per band glows with the harmonics that band's cut adds |
-| Undo / Redo | every click, typed value and run of wheel steps is one step, undoable the moment it ends |
+| Undo / Redo | every click, typed value and run of wheel steps is one step, undoable the moment it ends; what the host changes (automation, its bypass button) is not in it |
 | Presets | none; the one program the plug-in reports to the host is named None |
 | Hint bar | a line of help (Korean) for whatever the mouse is over |
 | Themes, size | Sakura (the default) or Dark, UI scale 75 / 100 / 125 / 150 / 200 %, from the gear button; remembered per computer |
 
-Knobs: drag, mouse wheel, double-click = default, Ctrl-drag (Cmd on a Mac) = fine. The number under a knob:
-double-click to type (Enter = apply, Esc = cancel; something that is not a number changes nothing).
+Knobs: drag, mouse wheel, double-click = default, Ctrl-drag (Cmd on a Mac) = fine, a tenth of a plain drag. The
+number under a knob: double-click to type (`3.5` or `3,5`; Enter = apply, Esc = cancel; something that is not a
+number changes nothing).
 Frequency selectors: click a number, click the knob for the next position (Shift = previous; every click
 counts, however quick), drag, or wheel (one position per notch, or per swipe on a trackpad).
 
@@ -90,7 +91,8 @@ counts, however quick), drag, or wheel (one position per notch, or per swipe on 
 4. **Waveshaper.** The material is divided by its own envelope, so the ratio does not depend on the level:
    a steady tone gets a 2nd harmonic of 6 % (LOW, MID) or 4 % (HIGH) and a 3rd of 2 % (LOW) or 1.5 % (MID)
    of the removed part. Two high-passes after the shaper remove DC and difference tones. It runs at
-   twice the sample rate below 88.2 kHz.
+   twice the sample rate below 88.2 kHz. On a stereo track the two channels share one envelope, that of the louder
+   one (see *Things to know*).
 5. The harmonics are added after the EQ (they are not cut or boosted again), times HARMONICS, then OUTPUT.
 6. **TUBE** (on in a new instance): the make-up amplifier and the output transformer that follow the passive
    network in an equalizer of that kind, as harmonics of the EQ's output added next to those of the cuts (before
@@ -154,7 +156,10 @@ and order, also in an Audio Unit's list, so automation recorded with 1.0 or 1.1 
 is 1176 × 544 at 100 % as in 1.1 (1080 × 500 in 1.0); the UI scale setting is kept.
 
 Things to know: the ratio is the same at any level (down to −80 dBFS of removed signal), unlike hardware
-whose distortion grows with level. Two notes also make a sum tone, and two notes far outside the band's
+whose distortion grows with level. On a stereo track the louder channel sets it for both: with the same signal on
+both sides each gets what the table says, and a channel that is quieter gets less, 1 dB less of the 2nd harmonic
+and 2 dB less of the 3rd for every dB it is under the other (M27b: 12 dB lower = 12.0 and 24.0 dB less). A mono
+track gets what the table says, and TUBE treats each channel by itself. Two notes also make a sum tone, and two notes far outside the band's
 octave leave a difference tone (measured: 400 + 1300 Hz through MID 700 at 6 dB gives a sum tone 34 dB and a
 difference tone 42 dB under each note). HIGH lifts the octave below its corner by at most three times
 (+9.5 dB), so that an octave holding next to nothing, only noise or what leaks into it from above the corner,
@@ -221,6 +226,29 @@ goes through JUCE's wrapper. Not tried in a DAW.
 - HARMONICS sets the harmonics of the cuts only; the needle shows all added harmonics, TUBE's included; the band
   lamps show their cuts' harmonics only.
 - Tests: M32–M36 for TUBE, M26c (a session saved by 1.1.0), M16 measured three times with TUBE on and off.
+
+## Changes in 1.2.1
+
+Fixed:
+
+- Undo recorded what the host changed as well: it lit up on an instance nobody had touched, one Undo took back
+  automation and the host's bypass together with the edit, Redo was lost while automation kept running, and the
+  history grew without limit while two or more parameters were automated. A step is now what was done in the window.
+- Ctrl-drag (Cmd on a Mac) hardly moved a knob; it is now a tenth of a plain drag, without a jump when the key is
+  pressed or let go on the way.
+- `3,5` typed into a value box was read as 35 and gave the largest value; a comma is now a decimal point.
+- Enter pressed the last-clicked button (Undo, Redo, the gear) again. Nothing in the window keeps the keyboard focus
+  after a click any more.
+- A value being typed was thrown away when automation moved the parameter.
+- The settings menu was drawn in JUCE's own colours instead of the theme's.
+- A window opened after loud audio showed lamps and needle for what had been heard before.
+- The knobs' parameters handed hosts their unit twice, in the value text and as the parameter's label.
+- NaN in a saved state, or set by a host, made the output NaN for good: the default is taken instead.
+- `설치.bat` / `제거.bat`: while the plug-in is in use nothing is changed; a `Kanna.vst3` that is a single file is
+  replaced and removed as well.
+
+Changed: the version in the gear button's menu. The manuals say what stereo does to the harmonics of the cuts. The
+sound is that of 1.2.0: all 1431 renders of 1.2.0's test suite are identical byte for byte (compared on Windows).
 
 ## Build
 

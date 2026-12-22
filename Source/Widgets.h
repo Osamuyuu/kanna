@@ -22,15 +22,19 @@ void redraw (juce::Component&);
 int getRedrawCount() noexcept;
 
 //==============================================================================
-/** CUT, HARMONICS and OUTPUT: a pointer knob. Drag, wheel, double-click = default. */
+/** CUT, BOOST, HARMONICS and OUTPUT: a pointer knob. Drag (with Ctrl / Cmd: a tenth of the way), wheel,
+    double-click = default. */
 class PointerKnob : public juce::Slider
 {
 public:
     PointerKnob (juce::AudioProcessorValueTreeState&, const juce::String& paramID, float headRadius, EditHooks&);
     ~PointerKnob() override;
 
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    static constexpr float kFineDrag = 0.1f;
     /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
     float getPointerAngle();
 
@@ -38,6 +42,7 @@ private:
     juce::RangedAudioParameter* param = nullptr;
     EditHooks& hooks;
     bool dragging = false;
+    juce::Point<float> lastPos, fedPos;                 // the mouse, and the position the slider is handed instead
     std::unique_ptr<juce::SliderParameterAttachment> attachment;
 };
 
@@ -48,11 +53,14 @@ public:
     ValueBox (juce::AudioProcessorValueTreeState&, const juce::String& paramID, EditHooks&);
     void applyThemeColours();
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    /** The editor's tick: shows what the parameter became while a value was being typed. */
+    void refreshIfStale() { if (stale && ! isBeingEdited()) refresh(); }
 
 private:
     void refresh();
 
     juce::RangedAudioParameter* param = nullptr;
+    bool stale = false;
     EditHooks& hooks;
     juce::ParameterAttachment attachment;
 };

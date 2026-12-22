@@ -24,13 +24,18 @@ namespace
         return r;
     }
 
-    float numberIn (const juce::String& s) { return s.retainCharacters ("-0123456789.").getFloatValue(); }
+    // a comma is a decimal point ("3,5"): no value here reaches a thousand. U+2212 is the minus sign of a text editor
+    float numberIn (const juce::String& s)
+    {
+        return s.replaceCharacter (',', '.').replaceCharacter ((juce::juce_wchar) 0x2212, '-').retainCharacters ("-0123456789.").getFloatValue();
+    }
+
+    // (no withLabel() on any of these: the texts end in their unit, a host that adds the label would show "-3.5 dB dB")
 
     // a cut is shown as a negative level ("-3.5 dB"); typed values are taken as the amount, with or without the sign
     FloatAttr cutAttr()
     {
         return FloatAttr()
-            .withLabel ("dB")
             .withStringFromValueFunction ([] (float v, int)
             {
                 const auto t = juce::String (std::abs (v), 1);
@@ -43,7 +48,6 @@ namespace
     FloatAttr boostAttr()
     {
         return FloatAttr()
-            .withLabel ("dB")
             .withStringFromValueFunction ([] (float v, int)
             {
                 const auto t = juce::String (std::abs (v), 1);
@@ -55,7 +59,6 @@ namespace
     FloatAttr harmAttr()
     {
         return FloatAttr()
-            .withLabel ("%")
             .withStringFromValueFunction ([] (float v, int)
             {
                 const float r = std::round (v);
@@ -67,7 +70,6 @@ namespace
     FloatAttr outputAttr()
     {
         return FloatAttr()
-            .withLabel ("dB")
             .withStringFromValueFunction ([] (float v, int)
             {
                 const auto t = juce::String (std::abs (v), 1);

@@ -863,6 +863,10 @@ def m19_to_m27():
     same = np.stack([x, x], axis=1)
     k_st = render("m27_same", same, fs, params(**cut_all))
     k_mono = render("m27_mono", x, fs, params(**cut_all))
+    # a tone on both sides, the right one 12 dB lower, and the right one alone on a mono track
+    linked = np.stack([sine(fs, 700, 2.0, 0.25), sine(fs, 700, 2.0, 0.25 * 10 ** (-12 / 20))], axis=1)
+    k_link = render("m27b_link", linked, fs, band_params(MID, 1, 6.0))
+    k_link_l, k_link_r = (render(f"m27b_{s}", linked[:, c], fs, band_params(MID, 1, 6.0)) for c, s in ((0, "l"), (1, "r")))
 
     def go():
         e = max(abs(db(amp_at(out(k)[:, 0], fs, 1000) / 0.1) - g) for g, k in outp)
@@ -919,6 +923,18 @@ def m19_to_m27():
         check("M27 different signals left and right = each processed alone (no crosstalk in the EQ)", w <= -120.0, f"{w:.1f} dBFS")
         w = max(db(np.max(np.abs(out(k_st)[:, c] - out(k_mono)[:, 0]))) for c in (0, 1))
         check("M27 mono bus = one channel of the same signal in stereo", w <= -120.0, f"{w:.1f} dBFS")
+        # the harmonics are measured against the louder channel's envelope: that channel as on a mono track, the other
+        # one with less, 1 dB of 2nd and 2 dB of 3rd per dB it is lower
+        h = {k: [db(amp_at(out(kk)[:, c], fs, 700 * n)) - db(amp_at(out(kk)[:, c], fs, 700)) for n in (2, 3)]
+             for k, kk, c in (("L", k_link, 0), ("R", k_link, 1), ("l", k_link_l, 0), ("r", k_link_r, 0))}
+        louder = [h["L"][n] - h["l"][n] for n in (0, 1)]
+        quieter = [h["r"][n] - h["R"][n] for n in (0, 1)]
+        check("M27b stereo, right 12 dB lower: the left channel's 2nd and 3rd harmonic as on a mono track (within 0.1 dB)",
+              max(abs(v) for v in louder) <= 0.1, f"{louder[0]:+.3f} / {louder[1]:+.3f} dB")
+        check("M27b ... the right channel's 12 +- 0.3 dB and 24 +- 0.5 dB under what it gets on a mono track",
+              abs(quieter[0] - 12.0) <= 0.3 and abs(quieter[1] - 24.0) <= 0.5, f"{quieter[0]:.2f} / {quieter[1]:.2f} dB")
+        check("M26 no parameter hands the host a unit next to a text that already ends in it", r.get("labels") == "0",
+              f"parameters with a unit of their own: {r.get('labels')}")
     analyses.append(go)
 
 

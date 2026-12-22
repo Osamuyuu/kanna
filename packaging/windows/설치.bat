@@ -27,23 +27,35 @@ if errorlevel 1 (
 goto :verify
 
 :copy
-if exist "%DST%" rmdir /s /q "%DST%" >nul 2>&1
+rem What is installed now is the Kanna.vst3 folder or, from another way of installing, one file of that name.
+rem A program that has Kanna loaded keeps the plug-in file locked. Find that out before anything is deleted:
+rem otherwise the rest of the installed folder (moduleinfo.json) is replaced around a plug-in file that stays.
+set "OLD=%DST%\%DLL%"
+if exist "%DST%" if not exist "%DST%\" set "OLD=%DST%"
+if exist "%OLD%" (
+    2>nul ( >>"%OLD%" (call ) ) || goto :copied
+)
+if exist "%DST%\" (rmdir /s /q "%DST%" >nul 2>&1) else (if exist "%DST%" del /f /q "%DST%" >nul 2>&1)
 xcopy "%SRC%" "%DST%\" /e /i /q /y >nul 2>&1
+:copied
 if /i "%~1"=="/elevated" exit /b
 
 :verify
 rem The installed plug-in file must be this version's, byte for byte. A program that still has Kanna loaded
 rem keeps the old file locked: then it cannot be replaced and the old one is still there.
-if not exist "%DST%\%DLL%" (
-    echo [FAIL] Not found after install: %DST%
-    goto :end
-)
+if exist "%DST%\%DLL%" goto :compare
+rem no plug-in file in place: one file named Kanna.vst3 that could not be removed, or nothing was copied
+if exist "%DST%" if not exist "%DST%\" goto :inuse
+echo [FAIL] Not found after install: %DST%
+goto :end
+:compare
 fc /b "%SRC%\%DLL%" "%DST%\%DLL%" >nul 2>&1
-if errorlevel 1 (
-    echo [FAIL] The installed Kanna could not be replaced - it is in use.
-    echo        Close Studio One and any other program that has Kanna loaded, then run this again.
-    goto :end
-)
+if not errorlevel 1 goto :ok
+:inuse
+echo [FAIL] The installed Kanna could not be replaced - it is in use.
+echo        Close Studio One and any other program that has Kanna loaded, then run this again.
+goto :end
+:ok
 echo [OK] Installed: %DST%
 echo Start or restart Studio One. Look for Kanna ^(vendor: Osamuyuu^).
 :end
