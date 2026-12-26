@@ -249,6 +249,18 @@ void KannaAudioProcessor::beginUserAction()
     ++userActions;
 }
 
+void KannaAudioProcessor::beginWheelAction (const void* control)
+{
+    const auto now = nowMs();
+    if (control != wheelControl || userActions != wheelAction || now - wheelMs >= kWheelPauseMs)
+    {
+        beginUserAction();
+        wheelControl = control;
+        wheelAction = userActions;
+    }
+    wheelMs = now;
+}
+
 void KannaAudioProcessor::undo() { undoManager.undo(); }
 void KannaAudioProcessor::redo() { undoManager.redo(); }
 
