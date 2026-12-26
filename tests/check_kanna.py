@@ -24,6 +24,7 @@ from scipy.signal import butter, lfilter, resample_poly, sosfilt
 
 HOST, PLUGIN, WORK = (os.path.abspath(a) for a in sys.argv[1:4])
 os.makedirs(WORK, exist_ok=True)
+sys.stdout.reconfigure(errors="backslashreplace")      # (M37 names texts that a system's code page may not have)
 
 # An Audio Unit differs from the VST3 in two ways that are the format's, not the plug-in's:
 # - JUCE's Audio Unit hosting (which KannaHost uses) has no 64-bit processing, so the renders that ask for it
