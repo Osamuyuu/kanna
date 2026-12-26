@@ -2360,6 +2360,20 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                                 s.mouseExit (e);
                             }
                         check1 (where + ": the text of a button under the mouse, and pressed, at 4.5 : 1 or more (" + String (worst, 2) + ")", worst >= 4.5f);
+
+                        auto& box = view->mid.value;
+                        box.showEditor();
+                        float typed = 0.0f, frame = 0.0f;
+                        if (auto* te = box.getCurrentTextEditor())
+                        {
+                            const auto bg = te->findColour (TextEditor::backgroundColourId);
+                            const auto marked = bg.overlaidWith (te->findColour (TextEditor::highlightColourId));
+                            typed = jmin (contrastOf (te->findColour (TextEditor::textColourId), bg), contrastOf (te->findColour (TextEditor::highlightedTextColourId), marked));
+                            frame = contrastOf (te->findColour (TextEditor::focusedOutlineColourId), bg);
+                        }
+                        box.hideEditor (true);
+                        check1 (where + ": typing a value: the text, marked or not, at 4.5 : 1 or more (" + String (typed, 2) + "), the frame at 3 : 1 or more ("
+                                    + String (frame, 2) + ")", typed >= 4.5f && frame >= 3.0f);
                     }
                     view->settingsMenuChosen (11);
                 }

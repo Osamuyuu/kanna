@@ -30,13 +30,13 @@ void KannaLookAndFeel::applyPalette (const Palette& p)
     setColour (juce::TextEditor::backgroundColourId, p.editorBg);
     setColour (juce::TextEditor::textColourId, p.popupText);
     setColour (juce::TextEditor::outlineColourId, p.wellLine);
-    setColour (juce::TextEditor::focusedOutlineColourId, p.accent);
+    setColour (juce::TextEditor::focusedOutlineColourId, p.onBg);
     setColour (juce::TextEditor::highlightColourId, p.accent.withAlpha (0.3f));
     setColour (juce::TextEditor::highlightedTextColourId, p.popupText);
     setColour (juce::CaretComponent::caretColourId, p.popupText);
     setColour (juce::Label::textWhenEditingColourId, p.popupText);
     setColour (juce::Label::backgroundWhenEditingColourId, p.editorBg);
-    setColour (juce::Label::outlineWhenEditingColourId, p.accent);
+    setColour (juce::Label::outlineWhenEditingColourId, p.onBg);
 }
 
 void KannaLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float pos,
