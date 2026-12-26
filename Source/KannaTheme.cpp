@@ -56,6 +56,8 @@ namespace
         p.wellText = c (0xff4f2435);
         p.wellLine = c (0xffc88fa0);
         p.offText = c (0xff9c7683);
+        p.onBg = c (0xffb8406a);
+        p.onText = juce::Colours::white;
         p.screwHi = c (0xfff2eeea);
         p.screwLo = c (0xffa9a39c);
         p.screwSlot = c (0xff5e5650);
@@ -104,6 +106,8 @@ namespace
         p.wellText = c (0xfff5b04a);
         p.wellLine = c (0xff3d4454);
         p.offText = c (0xff9a7440);
+        p.onBg = c (0xfff2a93b);
+        p.onText = c (0xff1b1408);
         p.screwHi = c (0xff9a9da4);
         p.screwLo = c (0xff4a4d54);
         p.screwSlot = c (0xff15171b);
@@ -136,6 +140,11 @@ const Palette& paletteFor (ThemeId id) noexcept
 const char* themeName (ThemeId id) noexcept
 {
     return id == ThemeId::Dark ? "Dark" : "Sakura";
+}
+
+const char* viewName (ViewId id) noexcept
+{
+    return id == ViewId::Full ? "Full" : "Simple";
 }
 
 ThemeId currentTheme() noexcept
@@ -178,6 +187,7 @@ ThemeManager::ThemeManager()
     {
         juce::PropertiesFile props (file, settingsOptions());
         scale = juce::jlimit (0.75f, 2.0f, (float) props.getDoubleValue ("scale", 1.0));
+        view = props.getValue ("view") == viewName (ViewId::Full) ? ViewId::Full : ViewId::Simple;
     }
 }
 
@@ -187,6 +197,17 @@ void ThemeManager::setScale (float s)
     {
         juce::PropertiesFile props (getSettingsFile(), settingsOptions());
         props.setValue ("scale", (double) scale);
+        props.saveIfNeeded();
+    }
+    sendSynchronousChangeMessage();
+}
+
+void ThemeManager::setView (ViewId id)
+{
+    view = id;
+    {
+        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
+        props.setValue ("view", viewName (id));
         props.saveIfNeeded();
     }
     sendSynchronousChangeMessage();

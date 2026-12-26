@@ -102,7 +102,7 @@ namespace
     }
 
     juce::String bandName (int band) { return band == Low ? "LOW" : band == Mid ? "MID" : "HIGH"; }
-    juce::Font nameFont() { return uiFont (geo::kNameFont, true); }
+    juce::Font nameFont (ViewId view) { return uiFont (view == ViewId::Simple ? geo::simple::kNameFont : geo::kNameFont, true); }
 }
 
 std::vector<EngraveRecord>& engraveLog()
@@ -133,13 +133,15 @@ juce::String selectorText (int band, int index)
     return text[band][juce::jlimit (0, kNumFreqs[band] - 1, index)];
 }
 
-juce::Rectangle<float> glyphBounds (int band)
+juce::Rectangle<float> glyphBounds (int band, ViewId view)
 {
     // the glyph and the band's name sit together, centred on the module
-    const float nameW = juce::GlyphArrangement::getStringWidth (nameFont(), bandName (band));
-    const float total = geo::kGlyphWidth + 8.0f + nameW;
-    return { geo::moduleCentre (band) - total * 0.5f, geo::kNameTop + (geo::kNameHeight - geo::kGlyphHeight) * 0.5f,
-             geo::kGlyphWidth, geo::kGlyphHeight };
+    const bool simple = view == ViewId::Simple;
+    const float s = simple ? geo::simple::kGlyphScale : 1.0f, w = s * geo::kGlyphWidth, h = s * geo::kGlyphHeight;
+    const float nameW = juce::GlyphArrangement::getStringWidth (nameFont (view), bandName (band));
+    const float centre = simple ? geo::simple::moduleCentre (band) : geo::moduleCentre (band);
+    const float top = simple ? geo::simple::kNameTop + 0.5f * (geo::simple::kNameHeight - h) : geo::kNameTop + 0.5f * (geo::kNameHeight - h);
+    return { centre - 0.5f * (w + 8.0f + nameW), top, w, h };
 }
 
 juce::Path curveGlyph (int kind, juce::Rectangle<float> box)
@@ -220,8 +222,218 @@ void drawPointerKnob (juce::Graphics& g, const Palette& p, juce::Point<float> c,
     g.drawLine (c.x - sr * 0.75f, c.y, c.x + sr * 0.75f, c.y, juce::jmax (1.0f, sr * 0.3f));
 }
 
+namespace
+{
+    using J = juce::Justification;
+
+    /** A band's name, next to the room for its curve (glyphBounds). */
+    void bandHeading (juce::Graphics& g, const Palette& p, int band, ViewId view)
+    {
+        const bool simple = view == ViewId::Simple;
+        const auto font = nameFont (view);
+        const float nameW = juce::GlyphArrangement::getStringWidth (font, bandName (band));
+        engrave (g, p, bandName (band), { glyphBounds (band, view).getRight() + 8.0f, simple ? geo::simple::kNameTop : geo::kNameTop,
+                                          nameW + 6.0f, simple ? geo::simple::kNameHeight : geo::kNameHeight }, font, J::centredLeft, p.ink);
+    }
+
+    /** The scale around a CUT knob: a line per dB, numbers where the scale is engraved. */
+    void cutScale (juce::Graphics& g, const Palette& p, Pt knob, float s, float font)
+    {
+        for (int db = 0; db <= (int) kCutMaxDb; ++db)
+        {
+            const bool numbered = std::find (std::begin (kCutNumbers), std::end (kCutNumbers), db) != std::end (kCutNumbers);
+            tick (g, p, knob, s * geo::kCutTickIn, s * (numbered ? geo::kCutTickOutNumbered : geo::kCutTickOut), cutAngle ((float) db),
+                  s * (numbered ? 2.0f : 1.4f), numbered ? p.ink : p.inkDim);
+        }
+        for (int db : kCutNumbers)
+            engrave (g, p, juce::String (db), Rect (34.0f, 20.0f).withCentre (polar (knob, s * geo::kCutNumberRadius, cutAngle ((float) db))),
+                     uiFont (font, true), J::centred, p.ink);
+    }
+
+    constexpr const char* kHarmNumbers[] = { "0", "50", "100", "150", "200" };
+    constexpr const char* kOutputNumbers[] = { "-12", "-6", "0", "+6", "+12" };
+
+    /** The scale around HARMONICS and OUTPUT: nine lines, five numbers. */
+    void smallScale (juce::Graphics& g, const Palette& p, Pt c, float s, float font, const char* const (&numbers)[5])
+    {
+        for (int i = 0; i <= 8; ++i)
+        {
+            const float a = geo::kRotaryStart + (geo::kRotaryEnd - geo::kRotaryStart) * (float) i / 8.0f;
+            const bool major = i % 2 == 0;
+            tick (g, p, c, s * geo::kSmallTickIn, s * (major ? geo::kSmallTickOut : geo::kSmallTickOut - 3.0f), a, s * (major ? 1.8f : 1.2f),
+                  major ? p.ink : p.inkDim);
+            if (major)
+                engrave (g, p, numbers[i / 2], Rect (40.0f, 18.0f).withCentre (polar (c, s * geo::kSmallNumberRadius, a)),
+                         uiFont (font, true), J::centred, p.ink);
+        }
+    }
+
+    /** The meter without its needle: bezel, face, two scales. Every size in it is the Full view's times s. */
+    void meterFace (juce::Graphics& g, const Palette& p, Pt corner, float s, float nameHeight)
+    {
+        const auto shine = juce::Colours::white.withAlpha (p.light ? 0.55f : 0.07f);
+        const auto numberFont = uiFont (geo::kMeterFont * s, true), plainFont = uiFont (geo::kMeterFont * s);
+        const Rect window (corner.x, corner.y, geo::kMeterW * s, geo::kMeterH * s);
+        g.setColour (shine);
+        g.fillRoundedRectangle (window.translated (0.0f, 1.0f), 6.0f);
+        g.setColour (juce::Colour (p.light ? 0xff3a2a30 : 0xff050608));
+        g.fillRoundedRectangle (window, 6.0f);
+        const auto face = window.reduced (4.0f);
+        g.setGradientFill (juce::ColourGradient (p.meterFace, 0.0f, face.getY(), p.meterFace.darker (0.08f), 0.0f, face.getBottom(), false));
+        g.fillRoundedRectangle (face, 3.0f);
+
+        g.saveState();
+        g.reduceClipRegion (face.toNearestInt());
+        const Pt pivot = corner + Pt (geo::kPivotX - geo::kMeterX, geo::kPivotY - geo::kMeterY) * s;
+        const auto numberBox = [s] (float w, Pt centre) { return Rect (w * s, 18.0f * s).withCentre (centre); };
+        auto angleForDb = [] (float db)
+        {
+            const float prop = (db - geo::kMeterMinDb) / (geo::kMeterMaxDb - geo::kMeterMinDb);
+            return rad (geo::kNeedleMinDeg + (geo::kNeedleMaxDeg - geo::kNeedleMinDeg) * prop);
+        };
+        auto arcAt = [&] (float radius, float from, float to)
+        {
+            juce::Path a;
+            a.addCentredArc (pivot.x, pivot.y, radius * s, radius * s, 0.0f, from, to, true);
+            return a;
+        };
+        const float first = rad (geo::kNeedleMinDeg), last = rad (geo::kNeedleMaxDeg);
+        g.setColour (p.needle);
+        g.strokePath (arcAt (geo::kArcRadius + 3.0f, angleForDb (geo::kMeterHotDb), last), juce::PathStrokeType (5.0f * s));
+        g.setColour (p.meterInk);
+        g.strokePath (arcAt (geo::kArcRadius, first, last), juce::PathStrokeType (1.6f * s));
+        g.strokePath (arcAt (geo::kPctArcRadius, first, last), juce::PathStrokeType (1.1f * s));
+
+        // upper scale: added harmonics relative to the output, dB
+        for (int db = (int) geo::kMeterMinDb; db <= (int) geo::kMeterMaxDb; db += 5)
+        {
+            const bool major = db % 10 == 0;
+            const auto a = polar (pivot, s * geo::kArcRadius, angleForDb ((float) db));
+            const auto b2 = polar (pivot, s * (geo::kArcRadius + (major ? 9.0f : 5.0f)), angleForDb ((float) db));
+            g.setColour (p.meterInk);
+            g.drawLine (a.x, a.y, b2.x, b2.y, s * (major ? 1.8f : 1.1f));
+            if (major)
+                print (g, juce::String (db), numberBox (36.0f, polar (pivot, s * geo::kDbNumberRadius, angleForDb ((float) db))),
+                       numberFont, J::centred, p.meterInk);
+        }
+        // lower scale: the same as a percentage. The needle sweeps across this scale, so each number sits
+        // beside its mark (on the left of the line the needle makes there), not on it: the needle at rest
+        // or on a mark never lies across the number that belongs to it.
+        struct Pct { float value; const char* text; };
+        for (const auto& m : { Pct { 0.1f, "0.1" }, Pct { 0.3f, "0.3" }, Pct { 1.0f, "1" }, Pct { 3.0f, "3" }, Pct { 10.0f, "10" } })
+        {
+            const float ang = angleForDb (20.0f * std::log10 (m.value / 100.0f));
+            const auto a = polar (pivot, s * geo::kPctArcRadius, ang), b2 = polar (pivot, s * (geo::kPctArcRadius - 7.0f), ang);
+            g.setColour (p.meterInk);
+            g.drawLine (a.x, a.y, b2.x, b2.y, 1.3f * s);
+            const float textWidth = juce::GlyphArrangement::getStringWidth (plainFont, m.text);
+            const float aside = 0.5f * textWidth * std::abs (std::cos (ang)) + s * (6.0f * std::abs (std::sin (ang)) + 5.0f);
+            const auto centre = polar (pivot, s * geo::kPctNumberRadius, ang) + Pt (-std::cos (ang), -std::sin (ang)) * aside;
+            meterPercentLog().push_back ({ Rect (textWidth, 12.0f * s).withCentre (centre), ang * 180.0f / juce::MathConstants<float>::pi });
+            print (g, m.text, numberBox (32.0f, centre), plainFont, J::centred, p.meterInk);
+        }
+        print (g, "dB", { face.getX() + 6.0f, face.getY() + 3.0f, 28.0f * s, 18.0f * s }, plainFont, J::centredLeft, p.meterInk);
+        print (g, "%", numberBox (20.0f, polar (pivot, 104.0f * s, rad (-70.0f))), plainFont, J::centred, p.meterInk);
+        // the name sits in the corner the needle never rests in
+        print (g, "HARMONICS", { face.getRight() - 6.0f - 105.0f * s, corner.y + 115.0f * s, 105.0f * s, 20.0f * s }, uiFont (nameHeight, true), J::centredRight, p.meterInk);
+        // cover over the needle's pivot
+        const float cover = geo::kPivotCover * s;
+        g.setColour (juce::Colour (p.light ? 0xff3a2a30 : 0xff15171b));
+        g.fillEllipse (pivot.x - cover, pivot.y - cover, cover * 2.0f, cover * 2.0f);
+        g.restoreState();
+    }
+
+    /** Text centred on x: a control's name, or what it does. */
+    void centredText (juce::Graphics& g, const Palette& p, const juce::String& text, float x, float top, float height, const juce::Font& font, juce::Colour colour)
+    {
+        engrave (g, p, text, { x - 110.0f, top, 220.0f, height }, font, J::centred, colour);
+    }
+
+    //==============================================================================
+    void fullPanel (juce::Graphics& g, const Palette& p)
+    {
+        const auto caption = uiFont (geo::kCaptionFont), name = uiFont (geo::kSmallNameFont, true);
+
+        // ---- the three modules
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            const float cx = geo::moduleCentre (b);
+            bandHeading (g, p, b, ViewId::Full);
+            cutScale (g, p, { cx, geo::kCutY }, 1.0f, geo::kCutNumberFont);
+            engrave (g, p, "CUT dB", { cx - 50.0f, geo::kCutCaptionTop, 100.0f, geo::kCutCaptionHeight }, caption, J::centred, p.inkDim);
+
+            // frequency selector (for the cut and the boost)
+            const Pt sel { cx + geo::kSelectorDx, geo::kSelectorY };
+            for (int i = 0; i < kNumFreqs[b]; ++i)
+                engrave (g, p, selectorText (b, i),
+                         Rect (44.0f, 20.0f).withCentre (polar (sel, geo::kSelectorNumberRadius, rad (selectorAngleDeg (kNumFreqs[b], i)))),
+                         uiFont (geo::kSelectorFont, true), J::centred, p.ink);
+            engrave (g, p, b == High ? "SHELF" : "Hz", { sel.x - 60.0f, geo::kCaptionTop, 120.0f, geo::kCaptionHeight }, caption, J::centred, p.inkDim);
+
+            // BOOST scale: a line every half dB (at the CUT scale's angles), a number every dB
+            const Pt boost { cx + geo::kBoostDx, geo::kBoostY };
+            for (int half = 0; half <= 2 * (int) kBoostMaxDb; ++half)
+            {
+                const bool numbered = half % 2 == 0;
+                tick (g, p, boost, geo::kSmallTickIn, numbered ? geo::kSmallTickOut : geo::kSmallTickOut - 3.0f, boostAngle (0.5f * (float) half),
+                      numbered ? 1.8f : 1.2f, numbered ? p.ink : p.inkDim);
+            }
+            for (int db : kBoostNumbers)
+                engrave (g, p, juce::String (db), Rect (24.0f, 18.0f).withCentre (polar (boost, geo::kSmallNumberRadius, boostAngle ((float) db))),
+                         uiFont (geo::kSmallNumberFont, true), J::centred, p.ink);
+            engrave (g, p, "BOOST dB", { boost.x - 50.0f, geo::kBoostCaptionTop, 100.0f, geo::kCaptionHeight }, caption, J::centred, p.inkDim);
+        }
+
+        // ---- the meter; under it HARMONICS and OUTPUT; the levers, each with its name to the left
+        meterFace (g, p, { geo::kMeterX, geo::kMeterY }, 1.0f, geo::kMeterFont);
+        smallScale (g, p, { geo::kHarmX, geo::kSmallKnobY }, 1.0f, geo::kSmallNumberFont, kHarmNumbers);
+        smallScale (g, p, { geo::kOutputX, geo::kSmallKnobY }, 1.0f, geo::kSmallNumberFont, kOutputNumbers);
+        centredText (g, p, "HARMONICS", geo::kHarmX, geo::kSmallCaptionTop, geo::kSmallCaptionHeight, name, p.ink);
+        centredText (g, p, "OUTPUT", geo::kOutputX, geo::kSmallCaptionTop, geo::kSmallCaptionHeight, name, p.ink);
+        engrave (g, p, "IN", { geo::kLeverX - geo::kLeverNameRight - 36.0f, geo::kLeverY - 10.0f, 36.0f, 20.0f }, name, J::centredRight, p.ink);
+        engrave (g, p, "TUBE", { geo::kTubeLeverX - geo::kLeverNameRight - 50.0f, geo::kLeverY - 10.0f, 50.0f, 20.0f }, name, J::centredRight, p.ink);
+    }
+
+    /** The same controls' lettering at the Simple view's places and sizes, and under each name what the control does. */
+    void simplePanel (juce::Graphics& g, const Palette& p)
+    {
+        namespace at = geo::simple;
+        const auto caption = uiFont (at::kCaptionFont), name = uiFont (at::kSmallNameFont, true);
+        const juce::String does[kNumBands] = { ko (u8"저음 깎기"), ko (u8"중음 깎기"), ko (u8"고음 깎기") };
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            const float cx = at::moduleCentre (b);
+            bandHeading (g, p, b, ViewId::Simple);
+            centredText (g, p, does[b], cx, at::kNameCaptionTop, at::kCaptionHeight, caption, p.inkDim);
+            cutScale (g, p, { cx, at::kCutY }, at::kCutScale, at::kNumberFont);
+            centredText (g, p, ko (u8"깎을 주파수 (Hz)"), cx, at::kRowCaptionTop, at::kCaptionHeight, caption, p.inkDim);
+        }
+
+        meterFace (g, p, { at::kMeterX, at::kMeterY }, at::kMeterScale, at::kMeterNameFont);
+        centredText (g, p, ko (u8"깎은 만큼 더해진 배음"), at::kMeterX + 0.5f * at::kMeterScale * geo::kMeterW, at::kMeterCaptionTop, at::kCaptionHeight, caption, p.inkDim);
+        smallScale (g, p, { at::kOutputX, at::kOutputY }, at::kOutputScale, at::kSmallNumberFont, kOutputNumbers);
+        const float captionTop = at::kRowCaptionTop;        // on one line with the rows' captions
+        centredText (g, p, "OUTPUT", at::kOutputX, at::kSmallNameTop, at::kSmallNameHeight, name, p.ink);
+        centredText (g, p, ko (u8"나가는 크기"), at::kOutputX, captionTop, at::kCaptionHeight, caption, p.inkDim);
+        centredText (g, p, "IN", at::kLeverPairX, at::kSmallNameTop, at::kSmallNameHeight, name, p.ink);
+        centredText (g, p, ko (u8"끄면 원음 그대로"), at::kLeverPairX, captionTop, at::kCaptionHeight, caption, p.inkDim);
+    }
+}
+
+void drawRowButton (juce::Graphics& g, const Palette& p, juce::Rectangle<float> bounds, bool first, bool last, bool chosen, bool over, bool down)
+{
+    const auto r = bounds.reduced (0.5f);
+    juce::Path shape;
+    shape.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), 6.0f, 6.0f, first, last, first, last);
+    const auto fill = chosen ? p.onBg : p.wellBg;
+    g.setColour (fill.interpolatedWith (chosen ? p.onText : p.onBg, down ? 0.22f : over ? 0.12f : 0.0f));
+    g.fillPath (shape);
+    g.setColour (chosen ? p.onBg.darker (0.15f) : p.wellLine);
+    g.strokePath (shape, juce::PathStrokeType (1.0f));
+}
+
 //==============================================================================
-void drawFaceplate (juce::Graphics& g, const Palette& p)
+void drawFaceplate (juce::Graphics& g, const Palette& p, ViewId view)
 {
     using J = juce::Justification;
     engraveLog().clear();
@@ -272,8 +484,11 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
     }
 
     // ---- grooves between the modules
-    for (float x : { geo::kModuleLeft + geo::kModuleWidth, geo::kModuleLeft + 2.0f * geo::kModuleWidth, geo::kMeterLeft })
+    const bool simple = view == ViewId::Simple;
+    const float moduleWidth = simple ? geo::simple::kModuleWidth : geo::kModuleWidth;
+    for (int b = 1; b <= kNumBands; ++b)
     {
+        const float x = geo::kModuleLeft + moduleWidth * (float) b;
         g.setColour (shade);
         g.fillRect (x - 0.5f, geo::kGrooveTop, 1.0f, geo::kGrooveBottom - geo::kGrooveTop);
         g.setColour (shine);
@@ -308,140 +523,10 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
         engrave (g, p, "CUT EQUALIZER", { 134.0f + titleW + 20.0f, 20.0f, 220.0f, 50.0f }, sub, J::centredLeft, p.inkDim);
     }
 
-    // ---- the three modules
-    for (int b = 0; b < kNumBands; ++b)
-    {
-        const float cx = geo::moduleCentre (b);
-        const auto glyph = glyphBounds (b);
-        const float nameW = juce::GlyphArrangement::getStringWidth (nameFont(), bandName (b));
-        engrave (g, p, bandName (b), { glyph.getRight() + 8.0f, geo::kNameTop, nameW + 6.0f, geo::kNameHeight }, nameFont(), J::centredLeft, p.ink);
-
-        // CUT scale: a line per dB, numbers where the scale is engraved
-        const Pt knob { cx, geo::kCutY };
-        for (int db = 0; db <= (int) kCutMaxDb; ++db)
-        {
-            const bool numbered = std::find (std::begin (kCutNumbers), std::end (kCutNumbers), db) != std::end (kCutNumbers);
-            tick (g, p, knob, geo::kCutTickIn, numbered ? geo::kCutTickOutNumbered : geo::kCutTickOut, cutAngle ((float) db),
-                  numbered ? 2.0f : 1.4f, numbered ? p.ink : p.inkDim);
-        }
-        for (int db : kCutNumbers)
-            engrave (g, p, juce::String (db), Rect (34.0f, 20.0f).withCentre (polar (knob, geo::kCutNumberRadius, cutAngle ((float) db))),
-                     uiFont (geo::kCutNumberFont, true), J::centred, p.ink);
-        engrave (g, p, "CUT dB", { cx - 50.0f, geo::kCutCaptionTop, 100.0f, geo::kCutCaptionHeight }, uiFont (geo::kCaptionFont), J::centred, p.inkDim);
-
-        // frequency selector (for the cut and the boost)
-        const Pt sel { cx + geo::kSelectorDx, geo::kSelectorY };
-        for (int i = 0; i < kNumFreqs[b]; ++i)
-            engrave (g, p, selectorText (b, i),
-                     Rect (44.0f, 20.0f).withCentre (polar (sel, geo::kSelectorNumberRadius, rad (selectorAngleDeg (kNumFreqs[b], i)))),
-                     uiFont (geo::kSelectorFont, true), J::centred, p.ink);
-        engrave (g, p, b == High ? "SHELF" : "Hz", { sel.x - 60.0f, geo::kCaptionTop, 120.0f, geo::kCaptionHeight }, uiFont (geo::kCaptionFont), J::centred, p.inkDim);
-
-        // BOOST scale: a line every half dB (at the CUT scale's angles), a number every dB
-        const Pt boost { cx + geo::kBoostDx, geo::kBoostY };
-        for (int half = 0; half <= 2 * (int) kBoostMaxDb; ++half)
-        {
-            const bool numbered = half % 2 == 0;
-            tick (g, p, boost, geo::kSmallTickIn, numbered ? geo::kSmallTickOut : geo::kSmallTickOut - 3.0f, boostAngle (0.5f * (float) half),
-                  numbered ? 1.8f : 1.2f, numbered ? p.ink : p.inkDim);
-        }
-        for (int db : kBoostNumbers)
-            engrave (g, p, juce::String (db), Rect (24.0f, 18.0f).withCentre (polar (boost, geo::kSmallNumberRadius, boostAngle ((float) db))),
-                     uiFont (geo::kSmallNumberFont, true), J::centred, p.ink);
-        engrave (g, p, "BOOST dB", { boost.x - 50.0f, geo::kBoostCaptionTop, 100.0f, geo::kCaptionHeight }, uiFont (geo::kCaptionFont), J::centred, p.inkDim);
-    }
-
-    // ---- meter: bezel, face, two scales
-    {
-        const Rect window (geo::kMeterX, geo::kMeterY, geo::kMeterW, geo::kMeterH);
-        g.setColour (shine);
-        g.fillRoundedRectangle (window.translated (0.0f, 1.0f), 6.0f);
-        g.setColour (juce::Colour (p.light ? 0xff3a2a30 : 0xff050608));
-        g.fillRoundedRectangle (window, 6.0f);
-        const auto face = window.reduced (4.0f);
-        g.setGradientFill (juce::ColourGradient (p.meterFace, 0.0f, face.getY(), p.meterFace.darker (0.08f), 0.0f, face.getBottom(), false));
-        g.fillRoundedRectangle (face, 3.0f);
-
-        g.saveState();
-        g.reduceClipRegion (face.toNearestInt());
-        const Pt pivot { geo::kPivotX, geo::kPivotY };
-        auto angleForDb = [] (float db)
-        {
-            const float prop = (db - geo::kMeterMinDb) / (geo::kMeterMaxDb - geo::kMeterMinDb);
-            return rad (geo::kNeedleMinDeg + (geo::kNeedleMaxDeg - geo::kNeedleMinDeg) * prop);
-        };
-        juce::Path arc, hot, pct;
-        arc.addCentredArc (pivot.x, pivot.y, geo::kArcRadius, geo::kArcRadius, 0.0f, rad (geo::kNeedleMinDeg), rad (geo::kNeedleMaxDeg), true);
-        hot.addCentredArc (pivot.x, pivot.y, geo::kArcRadius + 3.0f, geo::kArcRadius + 3.0f, 0.0f, angleForDb (geo::kMeterHotDb), rad (geo::kNeedleMaxDeg), true);
-        pct.addCentredArc (pivot.x, pivot.y, geo::kPctArcRadius, geo::kPctArcRadius, 0.0f, rad (geo::kNeedleMinDeg), rad (geo::kNeedleMaxDeg), true);
-        g.setColour (p.needle);
-        g.strokePath (hot, juce::PathStrokeType (5.0f));
-        g.setColour (p.meterInk);
-        g.strokePath (arc, juce::PathStrokeType (1.6f));
-        g.strokePath (pct, juce::PathStrokeType (1.1f));
-
-        // upper scale: added harmonics relative to the output, dB
-        for (int db = (int) geo::kMeterMinDb; db <= (int) geo::kMeterMaxDb; db += 5)
-        {
-            const bool major = db % 10 == 0;
-            const auto a = polar (pivot, geo::kArcRadius, angleForDb ((float) db));
-            const auto b2 = polar (pivot, geo::kArcRadius + (major ? 9.0f : 5.0f), angleForDb ((float) db));
-            g.setColour (p.meterInk);
-            g.drawLine (a.x, a.y, b2.x, b2.y, major ? 1.8f : 1.1f);
-            if (major)
-                print (g, juce::String (db), Rect (36.0f, 18.0f).withCentre (polar (pivot, geo::kDbNumberRadius, angleForDb ((float) db))),
-                       uiFont (geo::kMeterFont, true), J::centred, p.meterInk);
-        }
-        // lower scale: the same as a percentage. The needle sweeps across this scale, so each number sits
-        // beside its mark (on the left of the line the needle makes there), not on it: the needle at rest
-        // or on a mark never lies across the number that belongs to it.
-        struct Pct { float value; const char* text; };
-        for (const auto& s : { Pct { 0.1f, "0.1" }, Pct { 0.3f, "0.3" }, Pct { 1.0f, "1" }, Pct { 3.0f, "3" }, Pct { 10.0f, "10" } })
-        {
-            const float ang = angleForDb (20.0f * std::log10 (s.value / 100.0f));
-            const auto a = polar (pivot, geo::kPctArcRadius, ang), b2 = polar (pivot, geo::kPctArcRadius - 7.0f, ang);
-            g.setColour (p.meterInk);
-            g.drawLine (a.x, a.y, b2.x, b2.y, 1.3f);
-            const float textWidth = juce::GlyphArrangement::getStringWidth (uiFont (geo::kMeterFont), s.text);
-            const float aside = 0.5f * textWidth * std::abs (std::cos (ang)) + 6.0f * std::abs (std::sin (ang)) + 5.0f;
-            const auto centre = polar (pivot, geo::kPctNumberRadius, ang) + Pt (-std::cos (ang), -std::sin (ang)) * aside;
-            meterPercentLog().push_back ({ Rect (textWidth, 12.0f).withCentre (centre), ang * 180.0f / juce::MathConstants<float>::pi });
-            print (g, s.text, Rect (32.0f, 18.0f).withCentre (centre), uiFont (geo::kMeterFont), J::centred, p.meterInk);
-        }
-        print (g, "dB", { face.getX() + 6.0f, face.getY() + 3.0f, 28.0f, 18.0f }, uiFont (geo::kMeterFont), J::centredLeft, p.meterInk);
-        print (g, "%", Rect (20.0f, 18.0f).withCentre (polar (pivot, 104.0f, rad (-70.0f))), uiFont (geo::kMeterFont), J::centred, p.meterInk);
-        // the name sits in the corner the needle never rests in
-        print (g, "HARMONICS", { face.getRight() - 111.0f, 199.0f, 105.0f, 20.0f }, uiFont (geo::kMeterFont, true), J::centredRight, p.meterInk);
-        // cover over the needle's pivot
-        g.setColour (juce::Colour (p.light ? 0xff3a2a30 : 0xff15171b));
-        g.fillEllipse (pivot.x - geo::kPivotCover, pivot.y - geo::kPivotCover, geo::kPivotCover * 2.0f, geo::kPivotCover * 2.0f);
-        g.restoreState();
-    }
-
-    // ---- HARMONICS and OUTPUT knobs
-    {
-        struct Small { float x; const char* caption; const char* numbers[5]; };
-        for (const auto& k : { Small { geo::kHarmX, "HARMONICS", { "0", "50", "100", "150", "200" } },
-                               Small { geo::kOutputX, "OUTPUT", { "-12", "-6", "0", "+6", "+12" } } })
-        {
-            const Pt c { k.x, geo::kSmallKnobY };
-            for (int i = 0; i <= 8; ++i)
-            {
-                const float a = geo::kRotaryStart + (geo::kRotaryEnd - geo::kRotaryStart) * (float) i / 8.0f;
-                const bool major = i % 2 == 0;
-                tick (g, p, c, geo::kSmallTickIn, major ? geo::kSmallTickOut : geo::kSmallTickOut - 3.0f, a, major ? 1.8f : 1.2f,
-                      major ? p.ink : p.inkDim);
-                if (major)
-                    engrave (g, p, k.numbers[i / 2], Rect (40.0f, 18.0f).withCentre (polar (c, geo::kSmallNumberRadius, a)),
-                             uiFont (geo::kSmallNumberFont, true), J::centred, p.ink);
-            }
-            engrave (g, p, k.caption, { k.x - 60.0f, geo::kSmallCaptionTop, 120.0f, geo::kSmallCaptionHeight }, uiFont (geo::kSmallNameFont, true), J::centred, p.ink);
-        }
-        // the levers' names, to the left of each lever
-        const float nameRightIn = geo::kLeverX - geo::kLeverNameRight, nameRightTube = geo::kTubeLeverX - geo::kLeverNameRight;
-        engrave (g, p, "IN", { nameRightIn - 36.0f, geo::kLeverY - 10.0f, 36.0f, 20.0f }, uiFont (geo::kSmallNameFont, true), J::centredRight, p.ink);
-        engrave (g, p, "TUBE", { nameRightTube - 50.0f, geo::kLeverY - 10.0f, 50.0f, 20.0f }, uiFont (geo::kSmallNameFont, true), J::centredRight, p.ink);
-    }
+    if (simple)
+        simplePanel (g, p);
+    else
+        fullPanel (g, p);
 
     // ---- hint bar
     g.setColour (p.bar);

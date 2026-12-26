@@ -12,7 +12,8 @@ namespace kanna
 
 /** Everything inside the plug-in window, at its design size of 1176 x 544 (the editor scales this as a whole
     for the UI scale setting). The fixed parts of the panel are drawn once into an image; only what moves
-    (knobs, lamps, needle, value boxes, levers, curve glyphs, buttons) is a component. */
+    (knobs, lamps, needle, value boxes, levers, curve glyphs, buttons) is a component.
+    Two views: Full has every control, Simple the ones one needs, larger (the same components at other places). */
 class MainView : public juce::Component,
                  private juce::Timer,
                  private juce::ChangeListener
@@ -35,7 +36,10 @@ public:
     juce::PopupMenu createSettingsMenu();
     void settingsMenuChosen (int);
     juce::String hintFor (juce::Component*) const;
-    static juce::String defaultHint();
+    static juce::String defaultHint (ViewId);
+    ViewId getShownView() const noexcept { return shownView; }
+    /** What only the Full view shows, is not at its default and changes the sound now: "LOW BOOST +2.0 dB", ... */
+    juce::StringArray hiddenSettings() const;
     void runTimerNow() { timerCallback(); }
     void refreshUndoButtons();
 
@@ -59,6 +63,7 @@ public:
     LeverSwitch lever;          // IN
     LeverSwitch tubeLever;      // TUBE
     juce::TextButton undoButton { "Undo" }, redoButton { "Redo" };
+    juce::TextButton simpleButton { "Simple" }, fullButton { "Full" };      // the two halves of the view switch
     GearButton gearButton;
     juce::Label hintLabel, versionLabel;
     std::function<void (float)> onScaleChanged;
@@ -67,7 +72,10 @@ private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void applyTheme();
-    void layout();
+    void applyView();
+    void layoutFull();
+    void layoutSimple();
+    void refreshHiddenCount();
 
     KannaAudioProcessor& proc;
     juce::SharedResourcePointer<ThemeManager> theme;
@@ -78,6 +86,7 @@ private:
     juce::Image plate;                           // the fixed parts of the panel, at the resolution it is shown in
     float plateScale = 0.0f;
     ThemeId plateTheme = ThemeId::Sakura;
+    ViewId plateView = ViewId::Full, shownView = ViewId::Full;
 
     juce::uint32 lastBlocks = 0;
     double lastFreshMs = 0.0, lastTickMs = 0.0;

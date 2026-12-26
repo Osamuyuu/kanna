@@ -63,6 +63,34 @@ namespace geo
     constexpr float kLeverNameRight = 26.0f;                            // the name ends this far left of the lever
 
     constexpr float kHintTop = (float) kBodyHeight, kVersionWidth = 110.0f;
+
+    // header, the same in both views: Undo, Redo, Simple | Full, gear
+    constexpr int kButtonTop = 26, kButtonHeight = 32, kGearX = kWidth - 100, kSwitchWidth = 176, kSwitchX = kGearX - 12 - kSwitchWidth;
+    constexpr int kRedoX = kSwitchX - 12 - 64, kUndoX = kRedoX - 8 - 64;
+
+    /** The Simple view: the three CUT knobs with their frequencies as a row of buttons, the meter, OUTPUT and IN. Each is
+        the Full view's control at another place and scale. */
+    namespace simple
+    {
+        constexpr float kModuleWidth = 244.0f, kMeterLeft = kModuleLeft + 3.0f * kModuleWidth;
+        constexpr float moduleCentre (int band) noexcept { return kModuleLeft + kModuleWidth * ((float) band + 0.5f); }
+
+        constexpr float kNameFont = 28.0f, kSmallNameFont = 24.0f, kCaptionFont = 20.0f, kMeterNameFont = 20.0f;
+        constexpr float kNumberFont = 19.0f, kSmallNumberFont = 18.0f, kValueFont = 26.0f, kSmallValueFont = 24.0f, kRowFont = 22.0f;
+        constexpr float kCaptionHeight = 22.0f;
+
+        constexpr float kNameTop = 80.0f, kNameHeight = 30.0f, kGlyphScale = 1.2f, kNameCaptionTop = 109.0f;
+        constexpr float kLampY = 97.0f, kLampRadius = 8.5f;
+        constexpr float kCutY = 251.0f, kCutScale = 1.2f;
+        constexpr float kValueTop = 346.0f, kValueWidth = 132.0f, kValueHeight = 36.0f;
+        constexpr float kRowTop = 409.0f, kRowWidth = 212.0f, kRowHeight = 46.0f, kRowCaptionTop = 466.0f;
+
+        constexpr float kMeterX = kMeterLeft + 16.0f, kMeterY = 84.0f, kMeterScale = 296.0f / kMeterW, kMeterCaptionTop = 252.0f;
+        constexpr float kOutputX = kMeterLeft + 98.0f, kOutputY = 350.0f, kOutputScale = 1.15f;
+        constexpr float kOutputValueTop = 407.0f, kOutputValueWidth = 116.0f, kOutputValueHeight = 30.0f;
+        constexpr float kLeverPairX = kMeterLeft + 240.0f, kLeverY = 381.0f, kLeverScale = 1.7f;   // the lever and its lamp, centred here
+        constexpr float kSmallNameTop = 440.0f, kSmallNameHeight = 24.0f;
+    }
 }
 
 /** Angle of a selector position, in degrees from 12 o'clock: -45 / 0 / +45 (three) or -35 / +35 (two). */
@@ -91,7 +119,7 @@ void drawPointerKnob (juce::Graphics&, const Palette&, juce::Point<float> centre
 void drawScrew (juce::Graphics&, const Palette&, juce::Point<float> centre, float radius, float slotDeg);
 
 /** Where the curve next to a band's name is drawn (the name follows it; the pair is centred on the module). */
-juce::Rectangle<float> glyphBounds (int band);
+juce::Rectangle<float> glyphBounds (int band, ViewId = ViewId::Full);
 
 /** The curve drawn next to a band's name: 0 = low shelf, 1 = bell, 2 = high shelf (all cutting). */
 juce::Path curveGlyph (int kind, juce::Rectangle<float> box);
@@ -115,7 +143,10 @@ struct MeterNumber
 };
 std::vector<MeterNumber>& meterPercentLog();
 
+/** One button of a row of connected ones (the frequencies of the Simple view, Simple | Full). */
+void drawRowButton (juce::Graphics&, const Palette&, juce::Rectangle<float> bounds, bool first, bool last, bool chosen, bool over, bool down);
+
 /** Everything on the panel that never moves: plate, ears, grooves, screws, lettering, scales, the meter's face. */
-void drawFaceplate (juce::Graphics&, const Palette&);
+void drawFaceplate (juce::Graphics&, const Palette&, ViewId);
 
 } // namespace kanna

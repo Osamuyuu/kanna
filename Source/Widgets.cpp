@@ -81,7 +81,7 @@ PointerKnob::PointerKnob (juce::AudioProcessorValueTreeState& state, const juce:
     setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     setRotaryParameters (geo::kRotaryStart, geo::kRotaryEnd, true);
-    getProperties().set ("headRadius", headRadius);
+    setHeadRadius (headRadius);
     // the undo steps are the editor's (one per click, typed value or run of wheel steps), not the attachment's
     attachment = std::make_unique<juce::SliderParameterAttachment> (*param, *this, nullptr);
     setDoubleClickReturnValue (true, defaultValue (param));
@@ -97,12 +97,19 @@ PointerKnob::~PointerKnob()
         param->endChangeGesture();
 }
 
+void PointerKnob::setHeadRadius (float r)
+{
+    getProperties().set ("headRadius", r);
+    repaint();
+}
+
 void PointerKnob::mouseDown (const juce::MouseEvent& e)
 {
     // the undo step begins here, not when the editor hears of the click: Alt + click resets the knob right in
     // Slider::mouseDown
     if (hooks.begin) hooks.begin();
-    downPos = lastPos = fedPos = e.position;
+    downPos = fedPos = e.position;
+    lastPos = inParent (e);
     downProportion = valueToProportionOfLength (getValue());
     juce::Slider::mouseDown (e);
 }
@@ -113,14 +120,22 @@ void PointerKnob::mouseDown (const juce::MouseEvent& e)
 // is dropped before a fine movement: at a tenth of the speed the way back over it would be ten times as long.
 void PointerKnob::mouseDrag (const juce::MouseEvent& e)
 {
+    const auto pos = inParent (e);
     if (e.mods.isCommandDown())
     {
         const double range = getMouseDragSensitivity(), moved = (fedPos.x - downPos.x) + (downPos.y - fedPos.y);
         fedPos.y += (float) (moved - juce::jlimit (-downProportion * range, (1.0 - downProportion) * range, moved));
     }
-    fedPos += (e.position - lastPos) * (e.mods.isCommandDown() ? kFineDrag : 1.0f);
-    lastPos = e.position;
+    fedPos += (pos - lastPos) * (e.mods.isCommandDown() ? kFineDrag : 1.0f);
+    lastPos = pos;
     juce::Slider::mouseDrag (e.withNewPosition (fedPos));
+}
+
+// (followed in the parent: another window can switch the view during the drag, and the knob is somewhere else then)
+juce::Point<float> PointerKnob::inParent (const juce::MouseEvent& e) const
+{
+    auto* parent = getParentComponent();
+    return parent != nullptr ? parent->getLocalPoint (this, e.position) : e.position;
 }
 
 void PointerKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
@@ -194,8 +209,22 @@ juce::Point<float> StepSelector::knobCentre() const
     return { (float) getWidth() * 0.5f, (float) getHeight() - 32.0f };
 }
 
+juce::Rectangle<float> StepSelector::buttonBounds (int position) const
+{
+    // neighbours share the line between them
+    const float w = ((float) getWidth() - 1.0f) / (float) numPositions;
+    return { w * (float) position, 0.0f, w + 1.0f, (float) getHeight() };
+}
+
+int StepSelector::buttonAt (float x) const
+{
+    return juce::jlimit (0, numPositions - 1, (int) std::floor (x * (float) numPositions / (float) juce::jmax (1, getWidth())));
+}
+
 juce::Point<float> StepSelector::numberCentre (int position) const
 {
+    if (row)
+        return buttonBounds (position).getCentre();
     return polar (knobCentre(), geo::kSelectorNumberRadius, rad (selectorAngleDeg (numPositions, position)));
 }
 
@@ -211,6 +240,16 @@ void StepSelector::shown (float value)
     else
         shownDeg = to;
     redraw (*this);
+}
+
+void StepSelector::setRow (bool shouldBeRow)
+{
+    row = shouldBeRow;
+    hovered = -1;
+    pressed = false;
+    pressIsOver = true;         // a press made on the other kind chooses nothing here
+    shownDeg = selectorAngleDeg (numPositions, index);
+    repaint();
 }
 
 void StepSelector::tick (float dt)
@@ -238,6 +277,19 @@ void StepSelector::setIndex (int newIndex)
 void StepSelector::paint (juce::Graphics& g)
 {
     const auto& p = pal();
+    if (row)
+    {
+        g.setFont (uiFont (geo::simple::kRowFont, true));
+        for (int pass = 0; pass < 2; ++pass)        // the chosen one last: its edge lies over its neighbours'
+            for (int i = 0; i < numPositions; ++i)
+                if ((i == index) == (pass == 1))
+                {
+                    drawRowButton (g, p, buttonBounds (i), i == 0, i == numPositions - 1, i == index, i == hovered, i == hovered && pressed);
+                    g.setColour (i == index ? p.onText : p.wellText);
+                    g.drawText (selectorText (band, i), buttonBounds (i), juce::Justification::centred, false);
+                }
+        return;
+    }
     const auto c = knobCentre();
     for (int i = 0; i < numPositions; ++i)
     {
@@ -258,14 +310,50 @@ void StepSelector::paint (juce::Graphics& g)
 
 // (the value changes on mouse-up or while dragging, never on mouse-down: the editor starts the undo step
 //  after a control has seen the mouse-down)
-void StepSelector::mouseDown (const juce::MouseEvent&)
+void StepSelector::mouseDown (const juce::MouseEvent& e)
 {
     downIndex = index;
-    moved = false;
+    moved = pressIsOver = false;
+    if (row)
+        setHovered (buttonAt (e.position.x), true);
+}
+
+void StepSelector::mouseMove (const juce::MouseEvent& e)
+{
+    if (row)
+        setHovered (buttonAt (e.position.x), false);
+}
+
+void StepSelector::mouseExit (const juce::MouseEvent&)
+{
+    if (row)
+        setHovered (-1, false);
+}
+
+void StepSelector::setHovered (int button, bool isDown)
+{
+    if (button == hovered && isDown == pressed)
+        return;
+    hovered = button;
+    pressed = isDown;
+    redraw (*this);
 }
 
 void StepSelector::mouseDrag (const juce::MouseEvent& e)
 {
+    if (pressIsOver)
+        return;
+    if (row)
+    {
+        // along the row the button under the mouse is chosen; a press that stays on its button chooses on mouse-up
+        const int under = buttonAt (e.position.x);
+        if (under != buttonAt ((float) e.getMouseDownX()))
+            moved = true;
+        if (moved && under != index)
+            setIndex (under);
+        setHovered (under, true);
+        return;
+    }
     const float up = (float) (e.getMouseDownY() - e.y);
     if (std::abs (up) >= 4.0f)
         moved = true;
@@ -277,6 +365,16 @@ void StepSelector::mouseDrag (const juce::MouseEvent& e)
 
 void StepSelector::mouseUp (const juce::MouseEvent& e)
 {
+    if (pressIsOver)
+        return;
+    if (row)
+    {
+        const bool inside = getLocalBounds().toFloat().contains (e.position);
+        if (! moved && inside)
+            setIndex (buttonAt (e.position.x));
+        setHovered (inside ? buttonAt (e.position.x) : -1, false);
+        return;
+    }
     // every click counts, also the second of two quick ones (which JUCE calls a double-click): clicking the
     // knob quickly steps on each time, and a number clicked twice is still that number
     if (moved || ! getLocalBounds().toFloat().contains (e.position))
@@ -360,7 +458,7 @@ void CurveGlyph::paint (juce::Graphics& g)
 {
     const auto& p = pal();
     const auto path = curveGlyph (kind, getLocalBounds().toFloat());
-    const juce::PathStrokeType stroke (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    const juce::PathStrokeType stroke (2.2f * (float) getHeight() / geo::kGlyphHeight, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
     g.setColour (p.engraveHi);
     g.strokePath (path, stroke, juce::AffineTransform::translation (0.0f, p.engraveDy));
     g.setColour (p.ink);
@@ -399,7 +497,7 @@ void JewelLamp::tick (float dt)
 
 void JewelLamp::paint (juce::Graphics& g)
 {
-    drawLamp (g, getLocalBounds().toFloat().getCentre(), geo::kLampRadius, brightness);
+    drawLamp (g, getLocalBounds().toFloat().getCentre(), radius, brightness);
 }
 
 //==============================================================================
@@ -437,13 +535,13 @@ void NeedleMeter::paint (juce::Graphics& g)
 {
     const auto& p = pal();
     // the pivot is below the window: this component covers the meter's face
-    const juce::Point<float> pivot { geo::kPivotX - (float) getX(), geo::kPivotY - (float) getY() };
+    const auto from = pivot - getPosition().toFloat();
     const float a = rad (getAngleDeg());
-    const auto tip = polar (pivot, geo::kNeedleLength, a), root = polar (pivot, geo::kPivotCover - 2.0f, a);
+    const auto tip = polar (from, geo::kNeedleLength * scale, a), root = polar (from, (geo::kPivotCover - 2.0f) * scale, a);
     g.setColour (juce::Colours::black.withAlpha (0.18f));
-    g.drawLine (root.x + 2.0f, root.y + 2.5f, tip.x + 2.0f, tip.y + 2.5f, 2.0f);
+    g.drawLine (root.x + 2.0f, root.y + 2.5f, tip.x + 2.0f, tip.y + 2.5f, 2.0f * scale);
     g.setColour (p.needle);
-    g.drawLine (root.x, root.y, tip.x, tip.y, 2.4f);
+    g.drawLine (root.x, root.y, tip.x, tip.y, 2.4f * scale);
 }
 
 //==============================================================================
@@ -486,41 +584,42 @@ void LeverSwitch::paint (juce::Graphics& g)
 {
     const auto& p = pal();
     const auto c = leverCentre();
+    const float s = scale;
 
     // hex nut
     juce::Path nut;
     for (int k = 0; k < 6; ++k)
     {
-        const auto pt = polar (c, 11.0f, rad (30.0f + 60.0f * (float) k));
+        const auto pt = polar (c, 11.0f * s, rad (30.0f + 60.0f * (float) k));
         if (k == 0) nut.startNewSubPath (pt);
         else        nut.lineTo (pt);
     }
     nut.closeSubPath();
     g.setColour (juce::Colours::black.withAlpha (0.22f));
-    g.fillPath (nut, juce::AffineTransform::translation (0.0f, 1.5f));
-    g.setGradientFill (juce::ColourGradient (p.screwHi, c.x, c.y - 11.0f, p.screwLo, c.x, c.y + 11.0f, false));
+    g.fillPath (nut, juce::AffineTransform::translation (0.0f, 1.5f * s));
+    g.setGradientFill (juce::ColourGradient (p.screwHi, c.x, c.y - 11.0f * s, p.screwLo, c.x, c.y + 11.0f * s, false));
     g.fillPath (nut);
     g.setColour (p.leverLine);
-    g.strokePath (nut, juce::PathStrokeType (0.9f));
+    g.strokePath (nut, juce::PathStrokeType (0.9f * s));
 
     // lever: up or down
-    const float dir = up ? -1.0f : 1.0f;
+    const float dir = up ? -s : s;
     juce::Path lever;
-    lever.startNewSubPath (c.x - 3.5f, c.y);
-    lever.lineTo (c.x - 5.0f, c.y + dir * 20.0f);
-    lever.quadraticTo (c.x, c.y + dir * 24.0f, c.x + 5.0f, c.y + dir * 20.0f);
-    lever.lineTo (c.x + 3.5f, c.y);
+    lever.startNewSubPath (c.x - 3.5f * s, c.y);
+    lever.lineTo (c.x - 5.0f * s, c.y + dir * 20.0f);
+    lever.quadraticTo (c.x, c.y + dir * 24.0f, c.x + 5.0f * s, c.y + dir * 20.0f);
+    lever.lineTo (c.x + 3.5f * s, c.y);
     lever.closeSubPath();
     g.setColour (juce::Colours::black.withAlpha (0.22f));
-    g.fillPath (lever, juce::AffineTransform::translation (1.5f, 2.0f));
-    g.setGradientFill (juce::ColourGradient (p.leverHi, c.x - 5.0f, c.y, p.leverLo, c.x + 5.0f, c.y, false));
+    g.fillPath (lever, juce::AffineTransform::translation (1.5f * s, 2.0f * s));
+    g.setGradientFill (juce::ColourGradient (p.leverHi, c.x - 5.0f * s, c.y, p.leverLo, c.x + 5.0f * s, c.y, false));
     g.fillPath (lever);
     g.setColour (p.leverLine);
-    g.strokePath (lever, juce::PathStrokeType (0.9f));
+    g.strokePath (lever, juce::PathStrokeType (0.9f * s));
     g.setColour (p.screwLo);
-    g.fillEllipse (c.x - 4.0f, c.y - 4.0f, 8.0f, 8.0f);
+    g.fillEllipse (c.x - 4.0f * s, c.y - 4.0f * s, 8.0f * s, 8.0f * s);
 
-    drawLamp (g, lampCentre(), 6.0f, isLampLit() ? 1.0f : 0.0f);
+    drawLamp (g, lampCentre(), 6.0f * s, isLampLit() ? 1.0f : 0.0f);
 }
 
 //==============================================================================

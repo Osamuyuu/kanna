@@ -7,6 +7,9 @@ namespace kanna
 
 enum class ThemeId { Sakura = 0, Dark = 1 };
 
+/** What the window shows: the controls one needs, large, each with a few words, or all of them. */
+enum class ViewId { Simple = 0, Full = 1 };
+
 /** Every colour the editor draws with; one instance per theme. */
 struct Palette
 {
@@ -21,6 +24,7 @@ struct Palette
     juce::Colour meterFace, meterInk, needle;
     juce::Colour wellBg, wellText, wellLine;                 // value boxes, buttons
     juce::Colour offText;                                    // a button that is greyed out
+    juce::Colour onBg, onText;                               // the chosen button of a row
     juce::Colour screwHi, screwLo, screwSlot;
     juce::Colour leverHi, leverLo, leverLine;                // the IN and TUBE levers: metal and outline
     juce::Colour bar, barText;                               // hint bar
@@ -31,6 +35,7 @@ struct Palette
 
 const Palette& paletteFor (ThemeId) noexcept;
 const char* themeName (ThemeId) noexcept;
+const char* viewName (ViewId) noexcept;
 
 /** The theme in effect for every Kanna editor in this process (message thread). */
 ThemeId currentTheme() noexcept;
@@ -39,8 +44,8 @@ const Palette& pal() noexcept;
 /** The UI scales offered in the settings menu. */
 constexpr float kScales[] = { 0.75f, 1.0f, 1.25f, 1.5f, 2.0f };
 
-/** The saved theme and UI scale, shared by all open editors through juce::SharedResourcePointer.
-    Sakura at 100 % unless something else was picked. Saved in %APPDATA%\Kanna\Kanna.settings
+/** The saved theme, UI scale and view, shared by all open editors through juce::SharedResourcePointer.
+    Sakura, 100 %, Simple unless something else was picked. Saved in %APPDATA%\Kanna\Kanna.settings
     (macOS: ~/Library/Application Support/Kanna/Kanna.settings). */
 class ThemeManager : public juce::ChangeBroadcaster
 {
@@ -50,6 +55,8 @@ public:
     void setTheme (ThemeId);
     void setScale (float);                 // 0.75 .. 2
     float getScale() const noexcept { return scale; }
+    void setView (ViewId);
+    ViewId getView() const noexcept { return view; }
 
     static ThemeId loadSaved();
     static juce::File getSettingsFile();
@@ -57,6 +64,7 @@ public:
 
 private:
     float scale = 1.0f;
+    ViewId view = ViewId::Simple;
     JUCE_DECLARE_NON_COPYABLE (ThemeManager)
 };
 

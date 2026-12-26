@@ -34,6 +34,7 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    void setHeadRadius (float);
     static constexpr float kFineDrag = 0.1f;
     /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
     float getPointerAngle();
@@ -42,7 +43,8 @@ private:
     juce::RangedAudioParameter* param = nullptr;
     EditHooks& hooks;
     bool dragging = false;
-    juce::Point<float> downPos, lastPos, fedPos;        // the mouse (at the press, last), and the position the slider is handed instead
+    juce::Point<float> inParent (const juce::MouseEvent&) const;
+    juce::Point<float> downPos, lastPos, fedPos;        // the mouse (at the press; last, in the parent), and the position the slider is handed instead
     double downProportion = 0.0;                        // where the knob was at the press
     std::unique_ptr<juce::SliderParameterAttachment> attachment;
 };
@@ -68,7 +70,8 @@ private:
 
 /** Frequency selector: a pointer knob with two or three stops. Click a number = that position, click the
     knob = next (Shift = previous; every click counts, however quick), drag up / down = one position per 24 px,
-    wheel = one position per notch or per trackpad swipe. */
+    wheel = one position per notch or per trackpad swipe.
+    In the Simple view it is a row of buttons, one per frequency: click one, or drag along the row; the same wheel. */
 class StepSelector : public juce::Component
 {
 public:
@@ -79,7 +82,11 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
 
+    void setRow (bool shouldBeRow);
+    bool isRow() const noexcept { return row; }
     void tick (float dtSeconds);
     void setAnimationForTesting (bool shouldAnimate);
 
@@ -87,7 +94,8 @@ public:
     int getNumPositions() const noexcept { return numPositions; }
     float getShownAngleDeg() const noexcept { return shownDeg; }
     juce::Point<float> knobCentre() const;                 // in this component
-    juce::Point<float> numberCentre (int position) const;
+    juce::Point<float> numberCentre (int position) const;     // of the engraved number, or of the button in the row
+    juce::Rectangle<float> buttonBounds (int position) const;
 
     static constexpr float kDragPixelsPerStep = 24.0f;
     static constexpr float kNotchDelta = 0.2f;         // Windows: a wheel step this big is a whole notch (JUCE: 0.234), smaller ones are fractions
@@ -97,12 +105,16 @@ public:
 private:
     void setIndex (int newIndex);
     void shown (float value);
+    void setHovered (int button, bool isDown);
+    int buttonAt (float x) const;
 
     juce::RangedAudioParameter* param = nullptr;
     EditHooks& hooks;
     int band = 0, numPositions = 3, index = 0, downIndex = 0;
     float shownDeg = 0.0f, speedDegPerS = 0.0f;
     bool animate = true, moved = false;
+    bool row = false, pressed = false, pressIsOver = false;
+    int hovered = -1;                                  // the button of the row under the mouse
     float swipeSum = 0.0f;                             // trackpad: what the swipe under way has added up to
     juce::int64 wheelLastMs = 0;
     bool swipeDone = false, swipeCoasting = false, inSwipe = false;
@@ -131,11 +143,13 @@ public:
     void tick (float dtSeconds);
     float getBrightness() const noexcept { return brightness; }
     void setBrightnessForTesting (float b) { brightness = target = b; repaint(); }
+    void setRadius (float r) { radius = r; repaint(); }
+    float getRadius() const noexcept { return radius; }
 
     static float targetFor (float cutDb, float harmDb, bool bypassed) noexcept;
 
 private:
-    float brightness = 0.0f, target = 0.0f;
+    float brightness = 0.0f, target = 0.0f, radius = geo::kLampRadius;
 };
 
 /** Needle meter: added harmonics relative to the output, -60 .. -20 dB. Only the needle; the face is on the panel. */
@@ -150,12 +164,16 @@ public:
     bool hasReading() const noexcept { return reading; }
     float getRatioDb() const noexcept { return ratioDb; }
     void snapForTesting() { shown = target; repaint(); }
+    /** Where the face on the panel has its pivot (in the parent) and how large it is drawn. */
+    void setPivot (juce::Point<float> inParent, float faceScale) { pivot = inParent; scale = faceScale; repaint(); }
 
     static float proportionFor (float harmTotalDb, float outDb, bool bypassed) noexcept;
     static float angleFor (float proportion) noexcept;
 
 private:
     float shown = 0.0f, target = 0.0f, ratioDb = -120.0f;
+    juce::Point<float> pivot { geo::kPivotX, geo::kPivotY };
+    float scale = 1.0f;
     bool reading = false;
 };
 
@@ -173,11 +191,15 @@ public:
     bool isUp() const noexcept { return up; }
     bool isIn() const noexcept { return up; }               // the IN lever: in circuit
     bool isLampLit() const noexcept { return up && ! lampOff; }
-    juce::Point<float> leverCentre() const { return { 30.0f, (float) getHeight() * 0.5f }; }
-    juce::Point<float> lampCentre() const { return leverCentre() + juce::Point<float> (36.0f, 0.0f); }
+    void setScale (float s) { scale = s; repaint(); }
+    float getScale() const noexcept { return scale; }
+    juce::Point<float> leverCentre() const { return { 30.0f * scale, (float) getHeight() * 0.5f }; }
+    juce::Point<float> lampCentre() const { return leverCentre() + juce::Point<float> (kLampDx * scale, 0.0f); }
+    static constexpr float kLampDx = 36.0f;
 
 private:
     bool upWhenOn = false, up = true, lampOff = false;
+    float scale = 1.0f;
     juce::ParameterAttachment attachment;
     std::unique_ptr<juce::ParameterAttachment> lampAttachment;
 };

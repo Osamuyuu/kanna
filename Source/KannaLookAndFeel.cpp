@@ -19,9 +19,9 @@ void KannaLookAndFeel::applyPalette (const Palette& p)
     setColour (juce::ResizableWindow::backgroundColourId, p.plateBottom);
     setColour (juce::Label::textColourId, p.wellText);
     setColour (juce::TextButton::buttonColourId, p.wellBg);
-    setColour (juce::TextButton::buttonOnColourId, p.wellBg);
+    setColour (juce::TextButton::buttonOnColourId, p.onBg);
     setColour (juce::TextButton::textColourOffId, p.wellText);
-    setColour (juce::TextButton::textColourOnId, p.wellText);
+    setColour (juce::TextButton::textColourOnId, p.onText);
     setColour (juce::PopupMenu::backgroundColourId, p.popupBg);
     setColour (juce::PopupMenu::textColourId, p.popupText);
     setColour (juce::PopupMenu::headerTextColourId, p.popupHeader);
@@ -52,6 +52,11 @@ void KannaLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b,
                                              bool over, bool down)
 {
     const auto& p = pal();
+    if (b.isConnectedOnLeft() || b.isConnectedOnRight())        // one half of Simple | Full
+    {
+        drawRowButton (g, p, b.getLocalBounds().toFloat(), ! b.isConnectedOnLeft(), ! b.isConnectedOnRight(), b.getToggleState(), over, down);
+        return;
+    }
     auto r = b.getLocalBounds().toFloat().reduced (0.5f);
     auto c = bgColour;
     if (b.isEnabled())
@@ -70,7 +75,7 @@ void KannaLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b,
 void KannaLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool)
 {
     g.setFont (getTextButtonFont (b, b.getHeight()));
-    g.setColour (b.isEnabled() ? b.findColour (juce::TextButton::textColourOffId) : pal().offText);
+    g.setColour (b.isEnabled() ? b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId) : pal().offText);
     g.drawText (b.getButtonText(), b.getLocalBounds(), juce::Justification::centred, false);
 }
 

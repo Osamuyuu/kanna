@@ -321,21 +321,33 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
 
     say ("interaction tests (editor " + String (ed->getWidth()) + "x" + String (ed->getHeight()) + ", settle " + String (settleMs) + " ms):");
 
-    // ================================================================ U14 nothing is redrawn at rest
+    // ================================================================ U14 nothing is redrawn at rest; the first open
     {
         settle();
-        for (int k = 0; k < 5; ++k)
-            view->runTimerNow();
-        const int before = getRedrawCount();
-        for (int k = 0; k < 100; ++k)
+        check1 ("V1 first open, nothing saved: the Simple view, its half of the switch lit",
+                view->getShownView() == ViewId::Simple && view->simpleButton.getToggleState() && ! view->fullButton.getToggleState());
+        check1 ("first open: the hint bar says what the plug-in does", view->hintLabel.getText() == MainView::defaultHint (ViewId::Simple));
+        shot ("_first_open.png");
+        for (auto v : { ViewId::Simple, ViewId::Full })
         {
-            MessageManager::getInstance()->runDispatchLoopUntil (1);
-            view->runTimerNow();
+            if (v == ViewId::Full)
+                press (view->fullButton);
+            check1 ("V1 the switch: " + String (viewName (v)), view->getShownView() == v && view->simpleButton.getToggleState() == (v == ViewId::Simple)
+                                                                    && view->fullButton.getToggleState() == (v == ViewId::Full));
+            for (int k = 0; k < 5; ++k)
+                view->runTimerNow();
+            const int before = getRedrawCount();
+            for (int k = 0; k < 100; ++k)
+            {
+                MessageManager::getInstance()->runDispatchLoopUntil (1);
+                view->runTimerNow();
+            }
+            check ("U14 " + String (viewName (v)) + ", no audio, no cut: redraws of moving parts in 100 timer ticks", (float) (getRedrawCount() - before), 0.0f, 0.0f);
         }
-        check ("U14 no audio, no cut: redraws of moving parts in 100 timer ticks", (float) (getRedrawCount() - before), 0.0f, 0.0f);
+        // from here on the Full view (V2 ... below test the Simple one)
         check1 ("first open: Sakura theme", currentTheme() == ThemeId::Sakura);
         check1 ("first open: Undo and Redo greyed out", ! view->undoButton.isEnabled() && ! view->redoButton.isEnabled());
-        check1 ("first open: default hint in the hint bar", view->hintLabel.getText() == MainView::defaultHint());
+        check1 ("Full: default hint in the hint bar", view->hintLabel.getText() == MainView::defaultHint (ViewId::Full));
         check1 ("version in the hint bar", view->versionLabel.getText() == "Kanna " JucePlugin_VersionString);
         // nothing in the window keeps the keyboard after a click (Enter would press a button instead of reaching the host)
         int keep = 0;
@@ -1392,7 +1404,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         check1 ("U13 hint: the meter says TUBE's harmonics are in its reading", view->hintFor (&view->meter).contains (ko (u8"TUBE 포함")));
         check1 ("U13 hint: Undo / Redo / gear", view->hintFor (&view->undoButton).isNotEmpty() && view->hintFor (&view->redoButton).isNotEmpty()
                                                  && view->hintFor (&view->gearButton).contains ("Sakura"));
-        check1 ("U13 hint: the panel itself = the default text", view->hintFor (view) == MainView::defaultHint());
+        check1 ("U13 hint: the panel itself = the default text", view->hintFor (view) == MainView::defaultHint (ViewId::Full));
         const auto win = view->low.cut.getProperties()["hint"].toString();
         check1 ("U13 Windows names the Ctrl key", keyNames (win, false).contains ("Ctrl"));
         check1 ("U13 a Mac shows Cmd instead", keyNames (win, true).contains ("Cmd") && ! keyNames (win, true).contains ("Ctrl"));
@@ -1475,13 +1487,14 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         };
         check1 ("U2 value boxes hold their longest text", fits (view->low.value, "-12.0 dB") && fits (view->harmValue, "200.0 %")
                                                            && fits (view->outputValue, "+12.0 dB") && fits (view->low.boostValue, "+6.0 dB"));
-        StringArray hints { MainView::defaultHint(),
+        StringArray hints { MainView::defaultHint (ViewId::Full), MainView::defaultHint (ViewId::Simple),
                             view->hintFor (&view->meter).upToFirstOccurrenceOf (": ", true, false) + "-59.9 dB (0.10 %)" };
         std::function<void (Component&)> gather = [&] (Component& c)
         {
-            if (c.getProperties().contains ("hint"))
-                for (bool mac : { false, true })
-                    hints.addIfNotAlreadyThere (keyNames (c.getProperties()["hint"].toString(), mac));
+            for (const char* kind : { "hint", "rowHint" })
+                if (c.getProperties().contains (kind))
+                    for (bool mac : { false, true })
+                        hints.addIfNotAlreadyThere (keyNames (c.getProperties()[kind].toString(), mac));
             for (auto* ch : c.getChildren())
                 gather (*ch);
         };
@@ -1498,12 +1511,14 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             }
         }
         say ("    " + String (hints.size()) + " hint texts; the longest needs " + String (longest, 0) + " of " + String (view->hintLabel.getWidth()) + " px");
-        check1 ("U2 every hint fits the hint bar (Windows and Mac wording)", hints.size() >= 30 && longest <= (float) view->hintLabel.getWidth());
+        check1 ("U2 every hint fits the hint bar (Windows and Mac wording)", hints.size() >= 38 && longest <= (float) view->hintLabel.getWidth());
         check1 ("U2 the version fits its corner", fits (view->versionLabel, view->versionLabel.getText()));
         auto& lf = ed->getLookAndFeel();
         const auto buttonFont = lf.getTextButtonFont (view->undoButton, view->undoButton.getHeight());
-        check1 ("U2 Undo / Redo fit their buttons", GlyphArrangement::getStringWidth (buttonFont, "Undo") <= (float) view->undoButton.getWidth() - 6.0f
-                                                     && GlyphArrangement::getStringWidth (buttonFont, "Redo") <= (float) view->redoButton.getWidth() - 6.0f);
+        check1 ("U2 Undo / Redo / Simple / Full (5) fit their buttons", GlyphArrangement::getStringWidth (buttonFont, "Undo") <= (float) view->undoButton.getWidth() - 6.0f
+                                                     && GlyphArrangement::getStringWidth (buttonFont, "Redo") <= (float) view->redoButton.getWidth() - 6.0f
+                                                     && GlyphArrangement::getStringWidth (buttonFont, "Simple") <= (float) view->simpleButton.getWidth() - 6.0f
+                                                     && GlyphArrangement::getStringWidth (buttonFont, "Full (5)") <= (float) view->fullButton.getWidth() - 6.0f);
         minHeight = jmin (minHeight, buttonFont.getHeight(), lf.getPopupMenuFont().getHeight());
         check ("U2 smallest text anywhere (pt)", minHeight, kMinFontHeight, 0.001f);
     }
@@ -1512,9 +1527,10 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     // Every control inside the window; no two controls overlapping; no two pieces of lettering overlapping (the text's
     // own width, the font's full height); no lettering on a value box, button, label, lamp, the lever or a knob's head
     // (the circle its pointer sweeps; the selectors' dots too); nothing across a groove between the sections or into
-    // the rack ears. Run at every UI scale, in the window's own pixels.
+    // the rack ears. Run at every UI scale and in both views, in the window's own pixels.
     auto checkLayout = [&] (const String& where)
     {
+        const bool simple = view->getShownView() == ViewId::Simple;
         (void) snapshot (*ed);       // the panel is drawn for this scale: its lettering is logged
         struct Part { Component* c; String name; bool solid; };
         std::vector<Part> parts;
@@ -1524,7 +1540,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             const String n (b == Low ? "LOW " : b == Mid ? "MID " : "HIGH ");
             parts.push_back ({ &m.cut, n + "CUT knob", false });
             parts.push_back ({ &m.value, n + "CUT value", true });
-            parts.push_back ({ &m.selector, n + "selector", false });
+            parts.push_back ({ &m.selector, n + "selector", simple });
             parts.push_back ({ &m.boost, n + "BOOST knob", false });
             parts.push_back ({ &m.boostValue, n + "BOOST value", true });
             parts.push_back ({ &m.lamp, n + "lamp", false });
@@ -1539,10 +1555,13 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                                             std::make_tuple ((Component*) &view->tubeLever, "TUBE lever", false),
                                             std::make_tuple ((Component*) &view->undoButton, "Undo", true),
                                             std::make_tuple ((Component*) &view->redoButton, "Redo", true),
+                                            std::make_tuple ((Component*) &view->simpleButton, "Simple", true),
+                                            std::make_tuple ((Component*) &view->fullButton, "Full", true),
                                             std::make_tuple ((Component*) &view->gearButton, "gear", true),
                                             std::make_tuple ((Component*) &view->hintLabel, "hint bar", true),
                                             std::make_tuple ((Component*) &view->versionLabel, "version", true) })
             parts.push_back ({ c, n, solid });
+        parts.erase (std::remove_if (parts.begin(), parts.end(), [] (const Part& p) { return ! p.c->isVisible(); }), parts.end());
 
         const auto t = view->getTransform();
         auto px = [&] (Rectangle<float> r) { return r.transformedBy (t); };      // logical -> the window's pixels
@@ -1567,10 +1586,15 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 solidRects.push_back ({ p.name, p.c->getBounds().toFloat() });
         for (auto* k : { &view->low.cut, &view->mid.cut, &view->high.cut, &view->low.boost, &view->mid.boost, &view->high.boost,
                          &view->harmKnob, &view->outputKnob })
-            circles.push_back ({ "a knob's head", k->getBounds().toFloat().getCentre(), (float) k->getProperties()["headRadius"] });
+            if (k->isVisible())
+                circles.push_back ({ "a knob's head", k->getBounds().toFloat().getCentre(), (float) k->getProperties()["headRadius"] });
         for (int b = 0; b < kNumBands; ++b)
         {
             auto& sel = view->module (b).selector;
+            auto& lamp = view->module (b).lamp;
+            circles.push_back ({ "a lamp", lamp.getBounds().toFloat().getCentre(), lamp.getRadius() * geo::kLampRing });
+            if (simple)
+                continue;           // a row of buttons there: solid as a whole
             const auto c = sel.getPosition().toFloat() + sel.knobCentre();
             circles.push_back ({ "a selector's head", c, geo::kSelectorRadius });
             for (int i = 0; i < sel.getNumPositions(); ++i)
@@ -1578,20 +1602,23 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 const float a = selectorAngleDeg (sel.getNumPositions(), i) * MathConstants<float>::pi / 180.0f;
                 circles.push_back ({ "a selector's dot", c + Point<float> (std::sin (a), -std::cos (a)) * geo::kSelectorDotRadius, 4.5f });
             }
-            circles.push_back ({ "a lamp", view->module (b).lamp.getBounds().toFloat().getCentre(), geo::kLampRadius + 2.0f });
         }
         for (auto* lv : { &view->lever, &view->tubeLever })
         {
+            if (! lv->isVisible())
+                continue;
             const String name (lv == &view->lever ? "the IN lever" : "the TUBE lever");
             const auto c = lv->getPosition().toFloat() + lv->leverCentre();
-            circles.push_back ({ name + "'s nut", c, 11.0f });
-            solidRects.push_back ({ name, Rectangle<float> (c.x - 5.0f, c.y - 24.0f, 10.0f, 48.0f) });
-            circles.push_back ({ name + "'s lamp", lv->getPosition().toFloat() + lv->lampCentre(), 8.0f });
+            const float k = lv->getScale();
+            circles.push_back ({ name + "'s nut", c, 11.0f * k });
+            solidRects.push_back ({ name, Rectangle<float> (c.x - 5.0f * k, c.y - 24.0f * k, 10.0f * k, 48.0f * k) });
+            circles.push_back ({ name + "'s lamp", lv->getPosition().toFloat() + lv->lampCentre(), 6.0f * k * geo::kLampRing });
         }
         // the grooves between the sections, and the rack ears
         std::vector<Rectangle<float>> grooves;
-        for (float x : { geo::kModuleLeft + geo::kModuleWidth, geo::kModuleLeft + 2.0f * geo::kModuleWidth, geo::kMeterLeft })
-            grooves.push_back ({ x - 0.5f, geo::kGrooveTop, 2.0f, geo::kGrooveBottom - geo::kGrooveTop });
+        for (int b = 1; b <= kNumBands; ++b)
+            grooves.push_back ({ geo::kModuleLeft + (simple ? geo::simple::kModuleWidth : geo::kModuleWidth) * (float) b - 0.5f, geo::kGrooveTop,
+                                 2.0f, geo::kGrooveBottom - geo::kGrooveTop });
         const Rectangle<float> inside (geo::kEarWidth, 0.0f, (float) geo::kWidth - 2.0f * geo::kEarWidth, (float) geo::kBodyHeight);
 
         StringArray problems;
@@ -1605,7 +1632,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         {
             const auto a = parts[i].c->getBounds().toFloat();
             for (size_t j = i + 1; j < parts.size(); ++j)
-                if (px (a).intersects (px (parts[j].c->getBounds().toFloat())))
+                if (px (a).intersects (px (parts[j].c->getBounds().toFloat()))
+                    && ! (parts[i].c == &view->simpleButton && parts[j].c == &view->fullButton))       // (the switch: the halves share a line)
                     problems.add (parts[i].name + " overlaps " + parts[j].name);
             if (parts[i].c != &view->hintLabel && parts[i].c != &view->versionLabel)
             {
@@ -1664,7 +1692,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         for (int k = 0; k < jmin (8, problems.size()); ++k)
             say ("      " + problems[k]);
         check1 ("U17 " + where + ": nothing clipped, overlapping or across a groove (" + String (problems.size()) + " problems)",
-                problems.isEmpty() && parts.size() == 33 && log.size() > 90);
+                problems.isEmpty() && parts.size() == (simple ? 26u : 35u) && log.size() > (simple ? 55u : 90u));
     };
 
     // ================================================================ U1 / U9 themes and scales
@@ -1691,7 +1719,11 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             check1 ("U9 scale " + String (roundToInt (kScales[i] * 100.0f)) + " %: " + String (sizes[i][0]) + " x " + String (sizes[i][1]),
                     ed->getWidth() == sizes[i][0] && ed->getHeight() == sizes[i][1] && img.getWidth() == sizes[i][0] && img.getHeight() == sizes[i][1]);
             check ("  the same proportions (width / height)", (float) ed->getWidth() / (float) ed->getHeight(), 1176.0f / 544.0f, 0.0001f);
-            checkLayout ("scale " + String (roundToInt (kScales[i] * 100.0f)) + " %");
+            checkLayout ("Full, scale " + String (roundToInt (kScales[i] * 100.0f)) + " %");
+            press (view->simpleButton);
+            check1 ("V1 ... the Simple view has the same window size", ed->getWidth() == sizes[i][0] && ed->getHeight() == sizes[i][1]);
+            checkLayout ("Simple, scale " + String (roundToInt (kScales[i] * 100.0f)) + " %");
+            press (view->fullButton);
             if (i == 0) shot ("_sakura_75.png");
             if (i == 4) shot ("_sakura_200.png");
         }
@@ -1722,7 +1754,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         ed = dynamic_cast<KannaAudioProcessorEditor*> (edOwner.get());
         view = &ed->getView();
         settle();
-        check1 ("U9 reopened: Dark at 200 %", currentTheme() == ThemeId::Dark && ed->getWidth() == 2352 && ed->getHeight() == 1088
+        check1 ("U9 reopened: Dark at 200 %, the Full view", view->getShownView() == ViewId::Full && currentTheme() == ThemeId::Dark && ed->getWidth() == 2352 && ed->getHeight() == 1088
                                                && snapshot (*ed).getPixelAt (1080, 500).getPerceivedBrightness() < 0.2f);
         view->settingsMenuChosen (11);
         view->settingsMenuChosen (1);
@@ -1734,6 +1766,12 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 realSettings.existsAsFile() == realExisted && (! realExisted || realSettings.getLastModificationTime() == realTime));
         testRoot.getChildFile ("Kanna.settings").replaceWithText ("not a settings file");
         check1 ("damaged settings file -> Sakura", ThemeManager::loadSaved() == ThemeId::Sakura);
+        edOwner.reset();
+        edOwner.reset (proc->createEditor());
+        ed = dynamic_cast<KannaAudioProcessorEditor*> (edOwner.get());
+        view = &ed->getView();
+        settle();
+        check1 ("V1 damaged settings file -> the Simple view at 100 %", view->getShownView() == ViewId::Simple && ed->getWidth() == 1176);
     }
 
     // ================================================================ closing the window in the middle of a drag
