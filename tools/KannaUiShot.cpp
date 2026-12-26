@@ -2345,6 +2345,22 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                     }
                     say (line.dropLastCharacters (1));
                     check1 (where + ": lines and shapes that say something at 3 : 1 or more", least3 >= 3.0f);
+                    if (simple)
+                    {
+                        auto& s = view->mid.selector;
+                        float worst = 100.0f;
+                        for (int i : { 0, 1 })                  // the chosen one, another
+                            for (bool down : { false, true })
+                            {
+                                const auto e = mk (s, s.numberCentre (i), s.numberCentre (i), 1, false, down ? left : ModifierKeys());
+                                if (down) s.mouseDown (e);
+                                else      s.mouseMove (e);
+                                const auto fill = at (snapshot (*ed), s.getPosition().toFloat() + s.buttonBounds (i).getTopLeft() + Point<float> (8.0f, 7.0f));
+                                worst = jmin (worst, contrastOf (fill, i == 0 ? pal().onText : pal().wellText));
+                                s.mouseExit (e);
+                            }
+                        check1 (where + ": the text of a button under the mouse, and pressed, at 4.5 : 1 or more (" + String (worst, 2) + ")", worst >= 4.5f);
+                    }
                     view->settingsMenuChosen (11);
                 }
             }

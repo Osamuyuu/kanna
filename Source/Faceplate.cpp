@@ -426,7 +426,8 @@ void drawRowButton (juce::Graphics& g, const Palette& p, juce::Rectangle<float> 
     juce::Path shape;
     shape.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), 6.0f, 6.0f, first, last, first, last);
     const auto fill = chosen ? p.onBg : p.wellBg;
-    g.setColour (fill.interpolatedWith (chosen ? p.onText : p.onBg, down ? 0.22f : over ? 0.12f : 0.0f));
+    // under the mouse: the chosen one goes away from its text's colour (the text stays readable), any other towards the chosen colour
+    g.setColour (fill.interpolatedWith (chosen ? p.onText.contrasting() : p.onBg, down ? 0.22f : over ? 0.12f : 0.0f));
     g.fillPath (shape);
     g.setColour (chosen ? p.onBg.darker (0.15f) : p.wellLine);
     g.strokePath (shape, juce::PathStrokeType (1.0f));
