@@ -2361,6 +2361,12 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         setP (pid::midCut, 3.0f);
         setP (pid::highCut, 2.0f);
         press (view->simpleButton);
+        auto play = [&]         // every picture shows the same moment of the audio
+        {
+            audioPos = 0;
+            runAudio (1.0);
+            view->runTimerNow();
+        };
         for (int theme : { 1, 2 })
         {
             view->settingsMenuChosen (theme);
@@ -2368,22 +2374,19 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             for (int scale : { 10, 14, 11 })
             {
                 view->settingsMenuChosen (scale);
-                runAudio (1.0);
-                view->runTimerNow();
+                play();
                 check1 ("V8 live: the needle is off its rest, LOW's lamp is lit", view->meter.getAngleDeg() > -47.0f && view->low.lamp.getBrightness() > 0.12f);
                 shot (name + (scale == 10 ? "_75.png" : scale == 14 ? "_200.png" : ".png"));
             }
             setP (pid::lowBoost, 2.0f);
             setP (pid::highBoost, 3.5f);
             setP (pid::tube, 0.0f);
-            runAudio (0.5);
-            view->runTimerNow();
+            play();
             shot (name + "_full_3.png");
             setP (pid::tube, 1.0f);
             press (view->fullButton);
             view->settingsMenuChosen (14);
-            runAudio (1.0);
-            view->runTimerNow();
+            play();
             shot ("_full_" + String (themeName (currentTheme())).toLowerCase() + "_200.png");
             view->settingsMenuChosen (11);
             press (view->simpleButton);
