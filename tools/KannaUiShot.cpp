@@ -1984,6 +1984,16 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         check ("V1 ... Undo takes back the edit made before (no step of its own)", get (pid::lowCut), 0.0f, 0.0f);
         check1 ("V1 ... and there is nothing more to undo", ! view->undoButton.isEnabled());
 
+        // a UI scale that is not one
+        for (const char* text : { "abc", "nan", "-1", "0", "1e9" })
+        {
+            edOwner.reset();
+            settingsFile.replaceWithText ("<PROPERTIES><VALUE name=\"scale\" val=\"" + String (text) + "\"/><VALUE name=\"view\" val=\"Full\"/></PROPERTIES>");
+            reopen();
+            check1 ("U9 settings file with the UI scale \"" + String (text) + "\": 100 % (" + String (ed->getWidth()) + " x " + String (ed->getHeight()) + ")",
+                    ed->getWidth() == 1176 && ed->getHeight() == 544 && view->getShownView() == ViewId::Full);
+        }
+
         // damaged, half-right and read-only settings files
         for (const char* text : { "", "not a settings file", "<PROPERTIES><VALUE name=\"view\" val=\"Banana\"/></PROPERTIES>", "<PROPERTIES><VALUE name=\"view\"/>" })
         {

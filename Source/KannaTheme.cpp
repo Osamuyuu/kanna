@@ -186,7 +186,9 @@ ThemeManager::ThemeManager()
     if (file.existsAsFile())
     {
         juce::PropertiesFile props (file, settingsOptions());
-        scale = juce::jlimit (0.75f, 2.0f, (float) props.getDoubleValue ("scale", 1.0));
+        const double saved = props.getDoubleValue ("scale", 1.0);
+        if (saved >= 0.75 && saved <= 2.0)              // anything else (a word, "nan") = 100 %
+            scale = (float) saved;
         view = props.getValue ("view") == viewName (ViewId::Full) ? ViewId::Full : ViewId::Simple;
     }
 }
