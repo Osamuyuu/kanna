@@ -10,6 +10,13 @@ set "KANNA_SELF=%~f0"
 rem set while the outcome depends on a copy that was started with administrator rights
 set "ASKED="
 
+rem xcopy passes over files whose path has 260 characters or more, without an error, and the installed version would be
+rem gone by then. The longest path inside Kanna.vst3 (moduleinfo.json) adds 35.
+if not "%SRC:~224,1%"=="" (
+    echo [FAIL] The path of this folder is too long to copy from. Nothing was installed.
+    echo        Move this folder to a simple place such as C:\Kanna and run it again.
+    goto :end
+)
 if not exist "%SRC%\%DLL%" (
     echo [FAIL] Kanna.vst3 folder not found next to this file.
     goto :end
