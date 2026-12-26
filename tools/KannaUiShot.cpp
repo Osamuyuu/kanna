@@ -2006,8 +2006,14 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             check1 ("V1 settings file \"" + String (text).substring (0, 45) + "\": Simple, and a choice is saved again", simple && view->getShownView() == ViewId::Full);
         }
         settingsFile.setReadOnly (true);
+        const auto start = Time::getMillisecondCounterHiRes();
         press (view->simpleButton);
-        check1 ("V1 a settings file that cannot be written: the view changes all the same", view->getShownView() == ViewId::Simple && view->mid.selector.isRow());
+        view->settingsMenuChosen (2);
+        const double took = Time::getMillisecondCounterHiRes() - start;
+        check1 ("V1 a settings file that cannot be written: view and theme change all the same", view->getShownView() == ViewId::Simple && view->mid.selector.isRow()
+                                                                                                    && currentTheme() == ThemeId::Dark);
+        check1 ("V1 ... without the window standing still (" + String (took, 1) + " ms for two clicks; a second for each before 1.3.0)", took < 400.0);
+        view->settingsMenuChosen (1);
         settingsFile.setReadOnly (false);
         press (view->fullButton);
         reopen();

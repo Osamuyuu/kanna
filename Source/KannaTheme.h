@@ -63,6 +63,8 @@ public:
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
 private:
+    static void save (const juce::String& key, const juce::var& value);
+
     float scale = 1.0f;
     ViewId view = ViewId::Simple;
     JUCE_DECLARE_NON_COPYABLE (ThemeManager)

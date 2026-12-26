@@ -193,36 +193,36 @@ ThemeManager::ThemeManager()
     }
 }
 
+void ThemeManager::save (const juce::String& key, const juce::var& value)
+{
+    const auto file = getSettingsFile();
+   #if JUCE_WINDOWS
+    if (file.existsAsFile() && ! file.hasWriteAccess())
+        return;             // read-only: JUCE would keep trying to replace it for a second, the window frozen (on a Mac it is replaced at once)
+   #endif
+    juce::PropertiesFile props (file, settingsOptions());
+    props.setValue (key, value);
+    props.saveIfNeeded();
+}
+
 void ThemeManager::setScale (float s)
 {
     scale = juce::jlimit (0.75f, 2.0f, s);
-    {
-        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
-        props.setValue ("scale", (double) scale);
-        props.saveIfNeeded();
-    }
+    save ("scale", (double) scale);
     sendSynchronousChangeMessage();
 }
 
 void ThemeManager::setView (ViewId id)
 {
     view = id;
-    {
-        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
-        props.setValue ("view", viewName (id));
-        props.saveIfNeeded();
-    }
+    save ("view", viewName (id));
     sendSynchronousChangeMessage();
 }
 
 void ThemeManager::setTheme (ThemeId id)
 {
     gTheme = (int) id;
-    {
-        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
-        props.setValue ("theme", themeName (id));
-        props.saveIfNeeded();
-    }
+    save ("theme", themeName (id));
     sendSynchronousChangeMessage();
 }
 
