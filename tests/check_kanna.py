@@ -11,7 +11,7 @@ down) and with the cut alone, and check that a boost makes no harmonics.
 M1-M31 measure the EQ and the harmonics of the cuts with TUBE off (every render sets it), as in Kanna 1.1. The TUBE
 checks (M32-M36) measure the tube stage's own harmonics against the design and against a Python model, what it must
 not do (change the tone's level, add DC, fold back, add latency, sound with nothing in), its switch, and that the
-harmonics of the cuts stay as they are with it on.
+harmonics of the cuts stay as they are with it on. M37 types values into the host's own text fields.
 """
 import math
 import os
@@ -24,6 +24,7 @@ from scipy.signal import butter, lfilter, resample_poly, sosfilt
 
 HOST, PLUGIN, WORK = (os.path.abspath(a) for a in sys.argv[1:4])
 os.makedirs(WORK, exist_ok=True)
+sys.stdout.reconfigure(errors="backslashreplace")      # (M37 names texts that a system's code page may not have)
 
 # An Audio Unit differs from the VST3 in two ways that are the format's, not the plug-in's:
 # - JUCE's Audio Unit hosting (which KannaHost uses) has no 64-bit processing, so the renders that ask for it
@@ -116,6 +117,7 @@ def render(tag, x, fs, par, extra=()):
 
 
 results = {}
+texts = {}         # (job, parameter, typed text) -> what the plug-in made of it
 
 
 def out(k):
@@ -147,7 +149,10 @@ def run_batch():
             k = int(line.split(":")[0][4:])
         elif line.startswith("RESULT ") and k >= 0:
             results[k] = dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv)
-        elif "NO SUCH PARAMETER" in line or "FAILED" in line:
+        elif line.startswith("TEXT ") and k >= 0:
+            name, given, got = line[5:].split("|", 2)
+            texts[(k, name, given)] = got
+        elif "NO SUCH PARAMETER" in line or "FAILED" in line or "mismatch" in line:
             print("host:", line, flush=True)
     done = sum(1 for k in range(len(jobs)) if "latency" in results.get(k, {}))
     check(f"host rendered all {len(jobs)} jobs", r.returncode == 0 and done == len(jobs),
@@ -1422,8 +1427,49 @@ def m36():
     analyses.append(go)
 
 
+# ------------------------------------------------------------------ M37 values typed into the host's own text fields
+def m37():
+    typed = {
+        # a frequency selector takes the number, with or without the unit, and goes to the nearest position
+        "Low Freq": {"250": "250 Hz", "250Hz": "250 Hz", "400": "400 Hz", "0.25 kHz": "250 Hz", "0,25k": "250 Hz", "60": "60 Hz",
+                     "230": "250 Hz", "２５０": "250 Hz"},
+        "Mid Freq": {"700": "700 Hz", "1200": "1.2 kHz", "1,200": "1.2 kHz", "1,200 Hz": "1.2 kHz", "1 200": "1.2 kHz", "1.2k": "1.2 kHz",
+                     "1.2 kHz": "1.2 kHz", "1,2 kHz": "1.2 kHz", "1,200 kHz": "1.2 kHz", "1.2": "1.2 kHz", "500 hz": "500 Hz"},
+        "High Freq": {"10k": "10 kHz", "10000": "10 kHz", "10,000": "10 kHz", "10": "10 kHz", "5k": "5 kHz", "5000 Hz": "5 kHz"},
+        # the numbers: a comma is a decimal comma, only the first number counts, full width, minus sign and dashes
+        "Low Cut Amount": {"3,5": "-3.5 dB", "-3.5 dB": "-3.5 dB", "3": "-3.0 dB", "99": "-12.0 dB", "1/3": "-1.0 dB", "0,500": "-0.5 dB",
+                           "－６": "-6.0 dB"},
+        "Mid Boost Amount": {"2,5 dB": "+2.5 dB", "-2.5": "+2.5 dB", "+3": "+3.0 dB", "9": "+6.0 dB"},
+        "Harmonics": {"50,5": "50.5 %", "150 %": "150 %", "５０％": "50 %", "1,000": "1 %", "1,200.5": "200 %"},
+        "Output": {"-2,5 dB": "-2.5 dB", "+3": "+3.0 dB", "−3": "-3.0 dB", "–3": "-3.0 dB", "—3": "-3.0 dB", "- 3": "-3.0 dB", "－３．５": "-3.5 dB",
+                   "-.5": "-0.5 dB", "20": "+12.0 dB"}}
+    now = {"Low Freq": "250 Hz", "Mid Freq": "700 Hz", "High Freq": "5 kHz", "Low Cut Amount": "-4.0 dB", "Mid Cut Amount": "-2.0 dB",
+           "High Cut Amount": "-6.0 dB", "Low Boost Amount": "+1.0 dB", "Mid Boost Amount": "+2.0 dB", "High Boost Amount": "+3.0 dB",
+           "Harmonics": "80 %", "Output": "-2.5 dB"}
+    extra = ["--choices"]
+    for name, cases in typed.items():
+        for given in cases:
+            extra += ["--text", f"{name}={given}"]
+    nothing = [a for name in now for given in ("dB", "-", "x") for a in ("--text", f"{name}={given}")]
+    x = sine(48000, 1000.0, 0.1, 0.1)
+    # (the parameters away from their defaults: what is typed has to change something, or for text without a number nothing)
+    kt = render("m37_typed", x, 48000, params(low=(0, 1.0, 1.0), mid=(1, 1.0, 1.0), high=(0, 1.0, 1.0), harm=80.0, output=-2.0), extra)
+    kn = render("m37_no_number", x, 48000, params(low=(1, 4.0, 1.0), mid=(1, 2.0, 2.0), high=(0, 6.0, 3.0), harm=80.0, output=-2.5), nothing)
+
+    def go():
+        bad = [f"{n}={g} -> {texts.get((kt, n, g))} (want {w})" for n, cases in typed.items() for g, w in cases.items() if texts.get((kt, n, g)) != w]
+        check(f"M37 {sum(len(c) for c in typed.values())} values typed into the host's text fields (250, 1.2k, 1,200 Hz, 10, 3,5, 1/3, full width ...)",
+              not bad, "; ".join(bad))
+        bad = [f"{n}={g} -> {texts.get((kn, n, g))} (set to {w})" for n, w in now.items() for g in ("dB", "-", "x") if texts.get((kn, n, g)) != w]
+        check(f"M37 text without a number, {len(now)} parameters: the value each has now", not bad, "; ".join(bad))
+        r = result(kt)
+        check("M37 every position of every selector and switch reads back from its own text", r.get("choicemism") == "0" and r.get("choicesteps") == "12",
+              f"mismatches {r.get('choicemism')}, positions {r.get('choicesteps')}")
+    analyses.append(go)
+
+
 for t in (m1, m2_to_m5, m6_m10, m_model, m8, m8b, m9_m15, m11, m12, m13_m14, m17_m18_m20_m21, m19_to_m27, m24_m25, m28, m29, m30, m31,
-          m32, m33, m34, m35, m36):
+          m32, m33, m34, m35, m36, m37):
     t()
 print(f"rendering {len(jobs)} signals ...", flush=True)
 if run_batch():

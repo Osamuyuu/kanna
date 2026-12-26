@@ -48,11 +48,15 @@ public:
     // no gesture: it is not recorded, not undone, and costs no Redo.
     void beginUserAction();          // on mouse down, before a typed value or a run of wheel steps: a new undo step
     int getUserActionCount() const noexcept { return userActions; }   // goes up with every beginUserAction()
+    // Before every step of the mouse wheel on a control of the window (control: only told from the others): begins an
+    // undo step unless it goes on with a run on that control. Any other user action ends a run, and so does a pause
+    static constexpr juce::uint32 kWheelPauseMs = 700;
+    void beginWheelAction (const void* control);
     void undo();
     void redo();
 
-    // Tests only: replaces the millisecond clock that tells audio that ran on from audio that had stopped
-    // (see reset()). Set it before the processor is used.
+    // Tests only: replaces the millisecond clock that tells audio that ran on from audio that had stopped (see
+    // reset()) and one run of wheel steps from the next. Set it before the processor is used.
     void setClockForTesting (juce::uint32 (*clock)()) noexcept { testClock = clock; }
 
     juce::UndoManager undoManager;
@@ -86,6 +90,9 @@ private:
     static constexpr int kResetWithBypassOn = 1, kResetWithBypassOff = 2;
     std::atomic<int> resetRequests { 0 };
     int userActions = 0;
+    const void* wheelControl = nullptr;     // the run of wheel steps under way: where, ...
+    int wheelAction = -1;                   // ... the user action it is, ...
+    juce::uint32 wheelMs = 0;               // ... and when the last step came
 
     // reset() during the fade to Bypass (see processAny); audio thread and prepareToPlay() only
     juce::uint32 nowMs() const noexcept { return testClock != nullptr ? testClock() : juce::Time::getMillisecondCounter(); }

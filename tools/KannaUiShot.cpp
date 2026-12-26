@@ -155,6 +155,8 @@ struct Stage : Component
     ComponentPeer* createNewPeer (const DesktopWindowOptions&) override { return new FakePeer (*this); }
 };
 
+static int typedValueAndWheelTests();     // at the end of this file
+
 int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
 {
     ScopedJuceInitialiser_GUI init;
@@ -2947,6 +2949,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         }
     }
 
+    fails += typedValueAndWheelTests();
     say (fails == 0 ? "INTERACTION TESTS: ALL PASS" : "INTERACTION TESTS: " + String (fails) + " FAILED");
 
     for (auto* p : proc->getParameters())
@@ -2956,4 +2959,109 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     testRoot.deleteRecursively();
     say ("test data folder removed: " + String (testRoot.exists() ? "NO" : "yes"));
     return fails == 0 ? 0 : 4;
+}
+
+// ==================================================================== typed values, runs of wheel steps (the processor's part)
+/** Returns the number of failed checks. */
+static int typedValueAndWheelTests()
+{
+    int fails = 0;
+    auto check1 = [&] (const String& what, bool ok)
+    {
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what);
+    };
+    auto checkText = [&] (const String& what, const String& got, const String& want)
+    {
+        const bool ok = got == want;
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what + ": '" + got + "'" + (ok ? String() : ", want '" + want + "'"));
+    };
+    auto makeProc = []
+    {
+        auto p = std::make_unique<KannaAudioProcessor>();
+        p->setClockForTesting (&testClock);
+        p->setPlayConfigDetails (2, 2, 48000.0, 512);
+        p->prepareToPlay (48000.0, 512);
+        return p;
+    };
+
+    say ("typed values (what a value box and the host's text field make of them):");
+    {
+        auto p = makeProc();
+        auto u = [] (const char* utf8) { return String::fromUTF8 (utf8); };
+        struct Typed { const String& id; String text; const char* want; };
+        const Typed list[] = {
+            { pid::lowFreq, "250", "250 Hz" }, { pid::lowFreq, "250Hz", "250 Hz" }, { pid::lowFreq, "400", "400 Hz" }, { pid::lowFreq, "0.25 kHz", "250 Hz" },
+            { pid::lowFreq, "60 Hz", "60 Hz" }, { pid::midFreq, "700", "700 Hz" }, { pid::midFreq, "1200", "1.2 kHz" }, { pid::midFreq, "1,200", "1.2 kHz" },
+            { pid::midFreq, "1.2k", "1.2 kHz" }, { pid::midFreq, "1,2 kHz", "1.2 kHz" }, { pid::midFreq, "500", "500 Hz" }, { pid::highFreq, "10k", "10 kHz" },
+            { pid::highFreq, "10000", "10 kHz" }, { pid::highFreq, "10", "10 kHz" }, { pid::highFreq, "5 kHz", "5 kHz" },
+            { pid::lowCut, "3,5", "-3.5 dB" }, { pid::lowCut, "-3.5", "-3.5 dB" }, { pid::lowCut, "1/3", "-1.0 dB" }, { pid::lowCut, "99", "-12.0 dB" },
+            { pid::midBoost, "-2.5", "+2.5 dB" }, { pid::midBoost, u ("\xef\xbc\x8b\xef\xbc\x92"), "+2.0 dB" },
+            { pid::harm, "0,125", "0.1 %" }, { pid::harm, "1,000", "1 %" }, { pid::harm, "1,200.5", "200 %" }, { pid::harm, u ("\xef\xbc\x95\xef\xbc\x90\xef\xbc\x85"), "50 %" },
+            { pid::output, "- 3", "-3.0 dB" }, { pid::output, u ("\xe2\x80\x94" "3"), "-3.0 dB" }, { pid::output, u ("\xef\xbc\x8d\xef\xbc\x93\xef\xbc\x8c\xef\xbc\x95"), "-3.5 dB" } };
+        for (const auto& t : list)
+        {
+            auto* prm = p->apvts.getParameter (t.id);
+            const auto v = plainValueForText (t.id, t.text);
+            checkText (prm->getName (100) + " typed '" + t.text + "'", v.has_value() ? prm->getText (prm->convertTo0to1 (*v), 100) : String ("nothing"), t.want);
+            const float host = prm->getValueForText (t.text);
+            check1 ("  ... the same in the host's field", v.has_value() && host == prm->convertTo0to1 (*v));
+        }
+        for (const auto& id : { pid::lowFreq, pid::midFreq, pid::highFreq, pid::lowCut, pid::highBoost, pid::harm, pid::output })
+        {
+            auto* prm = p->apvts.getParameter (id);
+            prm->setValueNotifyingHost (id == pid::highFreq ? 0.0f : 1.0f);         // not its default
+            bool nothing = true;
+            for (const char* junk : { "", "dB", "-", "xyz" })
+                nothing = nothing && ! plainValueForText (id, junk).has_value() && prm->getValueForText (junk) == prm->getValue();
+            check1 (prm->getName (100) + ": text without a number is no value; the host gets what it is set to (" + prm->getCurrentValueAsText() + ")", nothing);
+        }
+    }
+
+    say ("runs of wheel steps (beginWheelAction):");
+    {
+        auto p = makeProc();
+        testNowMs = 3000000;
+        const int a = 0, b = 0;             // two controls
+        auto step = [&] (const int& control, const String& id, float to, uint32 afterMs)
+        {
+            testNowMs += afterMs;
+            p->beginWheelAction (&control);
+            auto* prm = p->apvts.getParameter (id);
+            prm->beginChangeGesture();
+            prm->setValueNotifyingHost (prm->convertTo0to1 (to));
+            prm->endChangeGesture();
+        };
+        auto shown = [&] (const String& id) { return p->apvts.getParameter (id)->getCurrentValueAsText(); };
+        step (a, pid::lowCut, 1.0f, 5000);
+        step (a, pid::lowCut, 2.0f, 100);
+        step (a, pid::lowCut, 3.0f, 699);       // (each pause counts from the step before, not from the first)
+        step (a, pid::lowCut, 4.0f, 700);
+        step (a, pid::lowCut, 5.0f, 100);
+        p->undo();
+        checkText ("three steps, 0.7 s of rest, two steps; Undo: the second run", shown (pid::lowCut), "-3.0 dB");
+        p->undo();
+        checkText ("  ... Undo: the first", shown (pid::lowCut), "0.0 dB");
+        check1 ("  ... nothing left to undo", ! p->undoManager.canUndo());
+        p->redo();
+        p->redo();
+        checkText ("  ... Redo twice: both runs", shown (pid::lowCut), "-5.0 dB");
+        step (a, pid::lowCut, 6.0f, 100);
+        step (b, pid::harm, 50.0f, 100);
+        step (a, pid::lowCut, 7.0f, 100);
+        p->undo();
+        checkText ("a wheel step on another control in between: a run of its own", shown (pid::lowCut) + " " + shown (pid::harm), "-6.0 dB 50 %");
+        p->undo();
+        checkText ("  ... and so is that one", shown (pid::lowCut) + " " + shown (pid::harm), "-6.0 dB 100 %");
+        step (a, pid::lowCut, 8.0f, 5000);
+        p->beginUserAction();                    // a click, a typed value ...
+        step (a, pid::lowCut, 9.0f, 100);
+        p->undo();
+        checkText ("another user action in between ends the run", shown (pid::lowCut), "-8.0 dB");
+        step (a, pid::lowCut, 5.0f, 100);
+        p->undo();
+        checkText ("a step right after an Undo is a step of its own", shown (pid::lowCut), "-8.0 dB");
+    }
+    return fails;
 }

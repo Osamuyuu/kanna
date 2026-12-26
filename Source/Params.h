@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace kanna
@@ -54,6 +56,15 @@ constexpr bool isShelf (int band, int freqIndex) noexcept
 float cutToProportion (float cutDb) noexcept;
 /** Knob position (0..1) of a boost in dB: the taper of the Boost parameters. */
 float boostToProportion (float boostDb) noexcept;
+
+/** The first number in typed text. Full-width digits and signs count as the plain ones, the minus sign and the dashes
+    as '-'. A comma is a decimal comma ("3,5", "0,125") or stands between thousands: always in "1,200.5", and where the
+    control's values go that far (thousands) in "1,200" and "1 200" too. False if the text has no digit. */
+bool parseNumber (const juce::String& text, float& value, bool thousands = false);
+
+/** The plain value (position index for a frequency selector) that typed text stands for, within the parameter's range,
+    or nothing when the text has no number in it (then nothing is to change). */
+std::optional<float> plainValueForText (const juce::String& paramID, const juce::String& text);
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
