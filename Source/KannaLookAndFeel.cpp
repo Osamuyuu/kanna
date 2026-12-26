@@ -70,12 +70,12 @@ void KannaLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b,
 void KannaLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool)
 {
     g.setFont (getTextButtonFont (b, b.getHeight()));
-    g.setColour (b.findColour (juce::TextButton::textColourOffId).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.45f));
+    g.setColour (b.isEnabled() ? b.findColour (juce::TextButton::textColourOffId) : pal().offText);
     g.drawText (b.getButtonText(), b.getLocalBounds(), juce::Justification::centred, false);
 }
 
-juce::Font KannaLookAndFeel::getTextButtonFont (juce::TextButton&, int) { return uiFont (16.0f, true); }
+juce::Font KannaLookAndFeel::getTextButtonFont (juce::TextButton&, int) { return uiFont (geo::kButtonFont, true); }
 juce::Font KannaLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
-juce::Font KannaLookAndFeel::getPopupMenuFont() { return uiFont (16.0f); }
+juce::Font KannaLookAndFeel::getPopupMenuFont() { return uiFont (17.0f); }
 
 } // namespace kanna

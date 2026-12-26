@@ -23,7 +23,7 @@ inline juce::Font uiFont (float height, bool bold = false)
 }
 
 /** Smallest text anywhere in the editor (logical points). */
-constexpr float kMinFontHeight = 15.0f;
+constexpr float kMinFontHeight = 17.0f;
 
 inline juce::String ko (const char* utf8) { return juce::String::fromUTF8 (utf8); }
 

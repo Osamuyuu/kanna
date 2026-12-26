@@ -27,10 +27,13 @@ namespace
             g.setGradientFill (juce::ColourGradient (p.lampOn.withAlpha (0.45f * b), c.x, c.y, p.lampOn.withAlpha (0.0f), c.x + gr, c.y, true));
             g.fillEllipse (c.x - gr, c.y - gr, gr * 2.0f, gr * 2.0f);
         }
+        const float ring = r * geo::kLampRing, rim = r * geo::kLampRim;
         g.setColour (p.screwLo);
-        g.fillEllipse (c.x - r - 2.0f, c.y - r - 2.0f, (r + 2.0f) * 2.0f, (r + 2.0f) * 2.0f);
+        g.fillEllipse (c.x - ring, c.y - ring, ring * 2.0f, ring * 2.0f);
         g.setColour (p.screwSlot.withAlpha (0.6f));
-        g.drawEllipse (c.x - r - 2.0f, c.y - r - 2.0f, (r + 2.0f) * 2.0f, (r + 2.0f) * 2.0f, 0.8f);
+        g.drawEllipse (c.x - ring, c.y - ring, ring * 2.0f, ring * 2.0f, 0.8f);
+        g.setColour (p.lampRim);        // dark: the lens stands out on a light panel as well, lit or not
+        g.fillEllipse (c.x - rim, c.y - rim, rim * 2.0f, rim * 2.0f);
         const auto lens = p.lampOff.interpolatedWith (p.lampOn, b);
         g.setGradientFill (juce::ColourGradient (lens.brighter (0.25f + 0.35f * b), c.x - r * 0.3f, c.y - r * 0.4f,
                                                  lens.darker (0.25f), c.x + r * 0.6f, c.y + r, true));
@@ -138,7 +141,7 @@ ValueBox::ValueBox (juce::AudioProcessorValueTreeState& state, const juce::Strin
       attachment (*param, [this] (float) { refresh(); }, nullptr)
 {
     setJustificationType (juce::Justification::centred);
-    setFont (uiFont (16.0f, true));
+    setFont (uiFont (geo::kValueFont, true));
     setMinimumHorizontalScale (1.0f);       // never squeezed sideways
     setEditable (false, true, false);
     setWantsKeyboardFocus (false);          // (setEditable switched it on; while a value is typed the text box has it)
@@ -241,14 +244,13 @@ void StepSelector::paint (juce::Graphics& g)
         const auto d = polar (c, geo::kSelectorDotRadius, rad (selectorAngleDeg (numPositions, i)));
         if (i == index)
         {
-            g.setColour (p.lampOn.withAlpha (0.35f));
+            g.setColour (p.lampRim);
             g.fillEllipse (d.x - 4.5f, d.y - 4.5f, 9.0f, 9.0f);
             g.setColour (p.lampOn);
+            g.fillEllipse (d.x - 3.2f, d.y - 3.2f, 6.4f, 6.4f);
+            continue;
         }
-        else
-        {
-            g.setColour (p.inkDim.withAlpha (0.45f));
-        }
+        g.setColour (p.inkDim.withAlpha (0.6f));
         g.fillEllipse (d.x - 2.0f, d.y - 2.0f, 4.0f, 4.0f);
     }
     drawPointerKnob (g, p, c, geo::kSelectorRadius, rad (shownDeg));
@@ -358,7 +360,7 @@ void CurveGlyph::paint (juce::Graphics& g)
 {
     const auto& p = pal();
     const auto path = curveGlyph (kind, getLocalBounds().toFloat());
-    const juce::PathStrokeType stroke (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    const juce::PathStrokeType stroke (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
     g.setColour (p.engraveHi);
     g.strokePath (path, stroke, juce::AffineTransform::translation (0.0f, p.engraveDy));
     g.setColour (p.ink);
@@ -441,7 +443,7 @@ void NeedleMeter::paint (juce::Graphics& g)
     g.setColour (juce::Colours::black.withAlpha (0.18f));
     g.drawLine (root.x + 2.0f, root.y + 2.5f, tip.x + 2.0f, tip.y + 2.5f, 2.0f);
     g.setColour (p.needle);
-    g.drawLine (root.x, root.y, tip.x, tip.y, 2.0f);
+    g.drawLine (root.x, root.y, tip.x, tip.y, 2.4f);
 }
 
 //==============================================================================
@@ -498,8 +500,8 @@ void LeverSwitch::paint (juce::Graphics& g)
     g.fillPath (nut, juce::AffineTransform::translation (0.0f, 1.5f));
     g.setGradientFill (juce::ColourGradient (p.screwHi, c.x, c.y - 11.0f, p.screwLo, c.x, c.y + 11.0f, false));
     g.fillPath (nut);
-    g.setColour (p.screwSlot.withAlpha (0.6f));
-    g.strokePath (nut, juce::PathStrokeType (0.8f));
+    g.setColour (p.leverLine);
+    g.strokePath (nut, juce::PathStrokeType (0.9f));
 
     // lever: up or down
     const float dir = up ? -1.0f : 1.0f;
@@ -511,10 +513,10 @@ void LeverSwitch::paint (juce::Graphics& g)
     lever.closeSubPath();
     g.setColour (juce::Colours::black.withAlpha (0.22f));
     g.fillPath (lever, juce::AffineTransform::translation (1.5f, 2.0f));
-    g.setGradientFill (juce::ColourGradient (p.screwHi, c.x - 5.0f, c.y, p.screwLo, c.x + 5.0f, c.y, false));
+    g.setGradientFill (juce::ColourGradient (p.leverHi, c.x - 5.0f, c.y, p.leverLo, c.x + 5.0f, c.y, false));
     g.fillPath (lever);
-    g.setColour (p.screwSlot.withAlpha (0.6f));
-    g.strokePath (lever, juce::PathStrokeType (0.8f));
+    g.setColour (p.leverLine);
+    g.strokePath (lever, juce::PathStrokeType (0.9f));
     g.setColour (p.screwLo);
     g.fillEllipse (c.x - 4.0f, c.y - 4.0f, 8.0f, 8.0f);
 

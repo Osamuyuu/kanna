@@ -23,19 +23,26 @@ namespace geo
     static_assert (kWidth % 4 == 0 && kHeight % 4 == 0, "whole pixels at every UI scale");
     constexpr float kGrooveTop = 80.0f, kGrooveBottom = (float) kBodyHeight - 14.0f;
 
+    // the lettering's font heights
+    constexpr float kNameFont = 24.0f, kSmallNameFont = 19.0f;         // LOW, MID, HIGH; HARMONICS, OUTPUT, TUBE, IN
+    constexpr float kCutNumberFont = 18.0f, kSmallNumberFont = 17.0f, kSelectorFont = 18.0f, kMeterFont = 17.0f;
+    constexpr float kCaptionFont = 17.0f, kSubtitleFont = 17.0f;       // CUT dB, BOOST dB, Hz; CUT EQUALIZER
+    constexpr float kValueFont = 20.0f, kSmallValueFont = 19.0f, kButtonFont = 19.0f, kBarFont = 19.0f, kVersionFont = 17.0f;
+
     constexpr float kNameTop = 82.0f, kNameHeight = 26.0f;             // band name row
     constexpr float kGlyphWidth = 28.0f, kGlyphHeight = 16.0f;
     constexpr float kLampInset = 30.0f, kLampY = 95.0f, kLampRadius = 7.0f;
+    constexpr float kLampRim = 1.16f, kLampRing = 1.32f;                // of any lamp's radius: the dark rim, the metal ring
 
     constexpr float kCutY = 204.0f, kCutRadius = 52.0f;                // CUT knob
-    constexpr float kCutTickIn = 58.0f, kCutTickOut = 66.0f, kCutTickOutNumbered = 69.0f, kCutNumberRadius = 84.0f;
+    constexpr float kCutTickIn = 58.0f, kCutTickOut = 66.0f, kCutTickOutNumbered = 69.0f, kCutNumberRadius = 85.0f;
     constexpr float kRotaryStart = 3.9269908f, kRotaryEnd = 8.6393798f;   // 1.25 pi .. 2.75 pi: 7 o'clock to 5 o'clock
     constexpr float kValueTop = 290.0f, kValueWidth = 100.0f, kValueHeight = 26.0f;
-    constexpr float kCutCaptionTop = 318.0f, kCutCaptionHeight = 16.0f;
+    constexpr float kCutCaptionTop = 317.0f, kCutCaptionHeight = 18.0f;
 
     // the row under it: the frequency selector on the left, BOOST on the right (offsets from the module's centre)
     constexpr float kSelectorDx = -56.0f, kBoostDx = 58.0f;
-    constexpr float kSelectorY = 402.0f, kSelectorRadius = 28.0f, kSelectorNumberRadius = 58.0f, kSelectorDotRadius = 40.0f;
+    constexpr float kSelectorY = 402.0f, kSelectorRadius = 28.0f, kSelectorNumberRadius = 62.0f, kSelectorDotRadius = 40.0f;
     constexpr float kCaptionTop = 436.0f, kCaptionHeight = 18.0f;
     constexpr float kBoostY = kSelectorY, kBoostRadius = 30.0f;        // BOOST: a knob like HARMONICS / OUTPUT
     constexpr float kBoostValueTop = kBoostY + 50.0f, kBoostCaptionTop = kBoostY + 78.0f;
@@ -55,7 +62,7 @@ namespace geo
     constexpr float kTubeLeverX = kHarmX, kLeverX = kOutputX, kLeverY = 460.0f;
     constexpr float kLeverNameRight = 26.0f;                            // the name ends this far left of the lever
 
-    constexpr float kHintTop = (float) kBodyHeight, kVersionWidth = 180.0f;
+    constexpr float kHintTop = (float) kBodyHeight, kVersionWidth = 110.0f;
 }
 
 /** Angle of a selector position, in degrees from 12 o'clock: -45 / 0 / +45 (three) or -35 / +35 (two). */

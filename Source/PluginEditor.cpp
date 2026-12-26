@@ -77,12 +77,12 @@ MainView::MainView (KannaAudioProcessor& p)
                                             [safe] (int r) { if (safe != nullptr) safe->settingsMenuChosen (r); });
     };
 
-    hintLabel.setFont (uiFont (15.0f));
+    hintLabel.setFont (uiFont (geo::kBarFont));
     hintLabel.setMinimumHorizontalScale (1.0f);
     hintLabel.setJustificationType (juce::Justification::centredLeft);
     hintLabel.setInterceptsMouseClicks (false, false);
     hintLabel.setBorderSize ({ 0, 0, 0, 0 });
-    versionLabel.setFont (uiFont (15.0f));
+    versionLabel.setFont (uiFont (geo::kVersionFont));
     versionLabel.setMinimumHorizontalScale (1.0f);
     versionLabel.setJustificationType (juce::Justification::centredRight);
     versionLabel.setInterceptsMouseClicks (false, false);
@@ -128,6 +128,8 @@ MainView::MainView (KannaAudioProcessor& p)
     setHint (redoButton, ko (u8"되돌린 것을 다시 적용합니다"));
     setHint (gearButton, ko (u8"설정 — 테마(Sakura / Dark), 화면 배율"));
 
+    for (auto* v : std::initializer_list<ValueBox*> { &low.boostValue, &mid.boostValue, &high.boostValue, &harmValue, &outputValue })
+        v->setFont (uiFont (geo::kSmallValueFont, true));
     setSize (geo::kWidth, geo::kHeight);
     layout();
 
@@ -195,7 +197,7 @@ void MainView::applyTheme()
     for (auto* v : valueBoxes())
         v->applyThemeColours();
     hintLabel.setColour (juce::Label::textColourId, p.barText);
-    versionLabel.setColour (juce::Label::textColourId, p.barText.withAlpha (0.75f));
+    versionLabel.setColour (juce::Label::textColourId, p.barText.withAlpha (0.85f));
     plate = {};         // drawn again in the new colours
     repaint();
 }

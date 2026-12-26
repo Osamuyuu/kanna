@@ -102,7 +102,7 @@ namespace
     }
 
     juce::String bandName (int band) { return band == Low ? "LOW" : band == Mid ? "MID" : "HIGH"; }
-    juce::Font nameFont() { return uiFont (22.0f, true); }
+    juce::Font nameFont() { return uiFont (geo::kNameFont, true); }
 }
 
 std::vector<EngraveRecord>& engraveLog()
@@ -304,7 +304,7 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
         const auto title = uiFont (30.0f, true).withExtraKerningFactor (0.12f);
         const float titleW = juce::GlyphArrangement::getStringWidth (title, "KANNA");
         engrave (g, p, "KANNA", { 134.0f, 14.0f, titleW + 8.0f, 56.0f }, title, J::centredLeft, p.ink);
-        const auto sub = uiFont (15.0f).withExtraKerningFactor (0.2f);
+        const auto sub = uiFont (geo::kSubtitleFont).withExtraKerningFactor (0.2f);
         engrave (g, p, "CUT EQUALIZER", { 134.0f + titleW + 20.0f, 20.0f, 220.0f, 50.0f }, sub, J::centredLeft, p.inkDim);
     }
 
@@ -325,17 +325,17 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
                   numbered ? 2.0f : 1.4f, numbered ? p.ink : p.inkDim);
         }
         for (int db : kCutNumbers)
-            engrave (g, p, juce::String (db), Rect (30.0f, 18.0f).withCentre (polar (knob, geo::kCutNumberRadius, cutAngle ((float) db))),
-                     uiFont (15.0f, true), J::centred, p.ink);
-        engrave (g, p, "CUT dB", { cx - 50.0f, geo::kCutCaptionTop, 100.0f, geo::kCutCaptionHeight }, uiFont (15.0f), J::centred, p.inkDim);
+            engrave (g, p, juce::String (db), Rect (34.0f, 20.0f).withCentre (polar (knob, geo::kCutNumberRadius, cutAngle ((float) db))),
+                     uiFont (geo::kCutNumberFont, true), J::centred, p.ink);
+        engrave (g, p, "CUT dB", { cx - 50.0f, geo::kCutCaptionTop, 100.0f, geo::kCutCaptionHeight }, uiFont (geo::kCaptionFont), J::centred, p.inkDim);
 
         // frequency selector (for the cut and the boost)
         const Pt sel { cx + geo::kSelectorDx, geo::kSelectorY };
         for (int i = 0; i < kNumFreqs[b]; ++i)
             engrave (g, p, selectorText (b, i),
                      Rect (44.0f, 20.0f).withCentre (polar (sel, geo::kSelectorNumberRadius, rad (selectorAngleDeg (kNumFreqs[b], i)))),
-                     uiFont (16.0f, true), J::centred, p.ink);
-        engrave (g, p, b == High ? "SHELF" : "Hz", { sel.x - 60.0f, geo::kCaptionTop, 120.0f, geo::kCaptionHeight }, uiFont (15.0f), J::centred, p.inkDim);
+                     uiFont (geo::kSelectorFont, true), J::centred, p.ink);
+        engrave (g, p, b == High ? "SHELF" : "Hz", { sel.x - 60.0f, geo::kCaptionTop, 120.0f, geo::kCaptionHeight }, uiFont (geo::kCaptionFont), J::centred, p.inkDim);
 
         // BOOST scale: a line every half dB (at the CUT scale's angles), a number every dB
         const Pt boost { cx + geo::kBoostDx, geo::kBoostY };
@@ -347,8 +347,8 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
         }
         for (int db : kBoostNumbers)
             engrave (g, p, juce::String (db), Rect (24.0f, 18.0f).withCentre (polar (boost, geo::kSmallNumberRadius, boostAngle ((float) db))),
-                     uiFont (15.0f, true), J::centred, p.ink);
-        engrave (g, p, "BOOST dB", { boost.x - 50.0f, geo::kBoostCaptionTop, 100.0f, geo::kCaptionHeight }, uiFont (15.0f), J::centred, p.inkDim);
+                     uiFont (geo::kSmallNumberFont, true), J::centred, p.ink);
+        engrave (g, p, "BOOST dB", { boost.x - 50.0f, geo::kBoostCaptionTop, 100.0f, geo::kCaptionHeight }, uiFont (geo::kCaptionFont), J::centred, p.inkDim);
     }
 
     // ---- meter: bezel, face, two scales
@@ -389,8 +389,8 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
             g.setColour (p.meterInk);
             g.drawLine (a.x, a.y, b2.x, b2.y, major ? 1.8f : 1.1f);
             if (major)
-                print (g, juce::String (db), Rect (34.0f, 18.0f).withCentre (polar (pivot, geo::kDbNumberRadius, angleForDb ((float) db))),
-                       uiFont (15.0f, true), J::centred, p.meterInk);
+                print (g, juce::String (db), Rect (36.0f, 18.0f).withCentre (polar (pivot, geo::kDbNumberRadius, angleForDb ((float) db))),
+                       uiFont (geo::kMeterFont, true), J::centred, p.meterInk);
         }
         // lower scale: the same as a percentage. The needle sweeps across this scale, so each number sits
         // beside its mark (on the left of the line the needle makes there), not on it: the needle at rest
@@ -402,16 +402,16 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
             const auto a = polar (pivot, geo::kPctArcRadius, ang), b2 = polar (pivot, geo::kPctArcRadius - 7.0f, ang);
             g.setColour (p.meterInk);
             g.drawLine (a.x, a.y, b2.x, b2.y, 1.3f);
-            const float textWidth = juce::GlyphArrangement::getStringWidth (uiFont (15.0f), s.text);
+            const float textWidth = juce::GlyphArrangement::getStringWidth (uiFont (geo::kMeterFont), s.text);
             const float aside = 0.5f * textWidth * std::abs (std::cos (ang)) + 6.0f * std::abs (std::sin (ang)) + 5.0f;
             const auto centre = polar (pivot, geo::kPctNumberRadius, ang) + Pt (-std::cos (ang), -std::sin (ang)) * aside;
             meterPercentLog().push_back ({ Rect (textWidth, 12.0f).withCentre (centre), ang * 180.0f / juce::MathConstants<float>::pi });
-            print (g, s.text, Rect (30.0f, 18.0f).withCentre (centre), uiFont (15.0f), J::centred, p.meterInk);
+            print (g, s.text, Rect (32.0f, 18.0f).withCentre (centre), uiFont (geo::kMeterFont), J::centred, p.meterInk);
         }
-        print (g, "dB", { face.getX() + 6.0f, face.getY() + 3.0f, 28.0f, 18.0f }, uiFont (15.0f), J::centredLeft, p.meterInk);
-        print (g, "%", Rect (20.0f, 18.0f).withCentre (polar (pivot, 104.0f, rad (-70.0f))), uiFont (15.0f), J::centred, p.meterInk);
+        print (g, "dB", { face.getX() + 6.0f, face.getY() + 3.0f, 28.0f, 18.0f }, uiFont (geo::kMeterFont), J::centredLeft, p.meterInk);
+        print (g, "%", Rect (20.0f, 18.0f).withCentre (polar (pivot, 104.0f, rad (-70.0f))), uiFont (geo::kMeterFont), J::centred, p.meterInk);
         // the name sits in the corner the needle never rests in
-        print (g, "HARMONICS", { face.getRight() - 106.0f, 200.0f, 100.0f, 18.0f }, uiFont (15.0f, true), J::centredRight, p.meterInk);
+        print (g, "HARMONICS", { face.getRight() - 111.0f, 199.0f, 105.0f, 20.0f }, uiFont (geo::kMeterFont, true), J::centredRight, p.meterInk);
         // cover over the needle's pivot
         g.setColour (juce::Colour (p.light ? 0xff3a2a30 : 0xff15171b));
         g.fillEllipse (pivot.x - geo::kPivotCover, pivot.y - geo::kPivotCover, geo::kPivotCover * 2.0f, geo::kPivotCover * 2.0f);
@@ -432,15 +432,15 @@ void drawFaceplate (juce::Graphics& g, const Palette& p)
                 tick (g, p, c, geo::kSmallTickIn, major ? geo::kSmallTickOut : geo::kSmallTickOut - 3.0f, a, major ? 1.8f : 1.2f,
                       major ? p.ink : p.inkDim);
                 if (major)
-                    engrave (g, p, k.numbers[i / 2], Rect (36.0f, 18.0f).withCentre (polar (c, geo::kSmallNumberRadius, a)),
-                             uiFont (15.0f, true), J::centred, p.ink);
+                    engrave (g, p, k.numbers[i / 2], Rect (40.0f, 18.0f).withCentre (polar (c, geo::kSmallNumberRadius, a)),
+                             uiFont (geo::kSmallNumberFont, true), J::centred, p.ink);
             }
-            engrave (g, p, k.caption, { k.x - 60.0f, geo::kSmallCaptionTop, 120.0f, geo::kSmallCaptionHeight }, uiFont (15.0f, true), J::centred, p.ink);
+            engrave (g, p, k.caption, { k.x - 60.0f, geo::kSmallCaptionTop, 120.0f, geo::kSmallCaptionHeight }, uiFont (geo::kSmallNameFont, true), J::centred, p.ink);
         }
         // the levers' names, to the left of each lever
         const float nameRightIn = geo::kLeverX - geo::kLeverNameRight, nameRightTube = geo::kTubeLeverX - geo::kLeverNameRight;
-        engrave (g, p, "IN", { nameRightIn - 36.0f, geo::kLeverY - 10.0f, 36.0f, 20.0f }, uiFont (15.0f, true), J::centredRight, p.ink);
-        engrave (g, p, "TUBE", { nameRightTube - 48.0f, geo::kLeverY - 10.0f, 48.0f, 20.0f }, uiFont (15.0f, true), J::centredRight, p.ink);
+        engrave (g, p, "IN", { nameRightIn - 36.0f, geo::kLeverY - 10.0f, 36.0f, 20.0f }, uiFont (geo::kSmallNameFont, true), J::centredRight, p.ink);
+        engrave (g, p, "TUBE", { nameRightTube - 50.0f, geo::kLeverY - 10.0f, 50.0f, 20.0f }, uiFont (geo::kSmallNameFont, true), J::centredRight, p.ink);
     }
 
     // ---- hint bar

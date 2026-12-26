@@ -17,10 +17,12 @@ struct Palette
     juce::Colour engraveHi;                                  // the lettering's second edge (drawn engraveDy below / above)
     float engraveDy = 0.8f;
     juce::Colour knobBody, knobEdge, knobRidge, knobLine, skirt;
-    juce::Colour lampOff, lampOn;
+    juce::Colour lampOff, lampOn, lampRim;
     juce::Colour meterFace, meterInk, needle;
     juce::Colour wellBg, wellText, wellLine;                 // value boxes, buttons
+    juce::Colour offText;                                    // a button that is greyed out
     juce::Colour screwHi, screwLo, screwSlot;
+    juce::Colour leverHi, leverLo, leverLine;                // the IN and TUBE levers: metal and outline
     juce::Colour bar, barText;                               // hint bar
     juce::Colour popupBg, popupText, popupHeader, popupHighlight, popupHighlightText, editorBg, accent;
     juce::Colour blossom, blossomEye;                        // the flower by the name (transparent = none)

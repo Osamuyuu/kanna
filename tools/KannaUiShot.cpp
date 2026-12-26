@@ -1505,7 +1505,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         check1 ("U2 Undo / Redo fit their buttons", GlyphArrangement::getStringWidth (buttonFont, "Undo") <= (float) view->undoButton.getWidth() - 6.0f
                                                      && GlyphArrangement::getStringWidth (buttonFont, "Redo") <= (float) view->redoButton.getWidth() - 6.0f);
         minHeight = jmin (minHeight, buttonFont.getHeight(), lf.getPopupMenuFont().getHeight());
-        check ("U2 smallest text anywhere (pt)", minHeight, 15.0f, 0.001f);
+        check ("U2 smallest text anywhere (pt)", minHeight, kMinFontHeight, 0.001f);
     }
 
     // ================================================================ U17 the layout: nothing clipped, nothing on top of anything else
