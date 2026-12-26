@@ -18,6 +18,8 @@
 //   --save-state FILE     write the plug-in's state (as this host saves it) to FILE after the render
 //   --load-state FILE     load a state written by --save-state (by any version) before the render, after the
 //                         parameters given above; RESULT values= then shows what it set
+//   --text Name=Input     what the plug-in makes of typed text: prints "TEXT Name|Input|result"
+//   --choices             every position of every stepped parameter: its text read back must give that position
 //   --editor              open the plug-in's editor off-screen for a moment with audio running
 // Each job prints one line "RESULT key=value ..." that the measurement script reads (names= and values= list every
 // parameter in the host's order, spaces as _).
@@ -98,10 +100,11 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
     if (a.size() < 2) { say ("job needs in.wav out.wav"); return 1; }
     const String inPath (a[0]), outPath (a[1]);
     int block = 512;
-    bool randomBlocks = false, stateTest = false, useDouble = false, editorTest = false;
+    bool randomBlocks = false, stateTest = false, useDouble = false, editorTest = false, choices = false;
     double hostBypassAt = -1.0;
     String saveStateTo, loadStateFrom;
     StringPairArray params;
+    StringArray texts;
     Array<Change> changes;
     Array<Ramp> ramps;
     for (int i = 2; i < a.size(); ++i)
@@ -112,6 +115,8 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
         else if (s == "--double")                      useDouble = true;
         else if (s == "--state")                       stateTest = true;
         else if (s == "--editor")                      editorTest = true;
+        else if (s == "--choices")                     choices = true;
+        else if (s == "--text" && i + 1 < a.size())    texts.add (a[++i]);
         else if (s == "--host-bypass" && i + 1 < a.size()) hostBypassAt = a[++i].getDoubleValue();
         else if (s == "--save-state" && i + 1 < a.size())  saveStateTo = a[++i];
         else if (s == "--load-state" && i + 1 < a.size())  loadStateFrom = a[++i];
@@ -169,6 +174,42 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
         inst->setStateInformation (mb.getData(), (int) mb.getSize());
         MessageManager::getInstance()->runDispatchLoopUntil (50);
         say ("  loaded state " + loadStateFrom + " (" + String ((int) mb.getSize()) + " bytes)");
+    }
+
+    for (const auto& t : texts)
+    {
+        const auto name = t.upToFirstOccurrenceOf ("=", false, false), input = t.fromFirstOccurrenceOf ("=", false, false);
+        bool found = false;
+        for (auto* p : inst->getParameters())
+            if (p->getName (100) == name)
+            {
+                say ("TEXT " + name + "|" + input + "|" + p->getText (p->getValueForText (input), 100));
+                found = true;
+            }
+        if (! found) { say ("  NO SUCH PARAMETER: " + name); return 9; }
+    }
+    int choiceMism = -1, choiceSteps = 0;
+    if (choices)
+    {
+        choiceMism = 0;
+        for (auto* p : inst->getParameters())
+        {
+            const int steps = p->getNumSteps();
+            if (! p->isDiscrete() || steps < 2 || steps > 64)
+                continue;
+            for (int i = 0; i < steps; ++i)
+            {
+                const float v = (float) i / (float) (steps - 1);
+                const auto text = p->getText (v, 100);
+                const float back = p->getValueForText (text);
+                ++choiceSteps;
+                if (std::abs (back - v) > 1.0e-4f || p->getText (back, 100) != text)
+                {
+                    ++choiceMism;
+                    say ("  choice text mismatch: " + p->getName (100) + " '" + text + "' -> " + String (back, 4));
+                }
+            }
+        }
     }
 
     inst->setNonRealtime (true);
@@ -349,6 +390,7 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
          + " xrt=" + String (len / sr * 1000.0 / ms, 1) + " statemism=" + String (mism)
          + " nparams=" + String (inst->getParameters().size()) + " double=" + String (dbl ? 1 : 0)
          + " tail=" + String (inst->getTailLengthSeconds(), 3) + " labels=" + String (labels)
+         + " choicemism=" + String (choiceMism) + " choicesteps=" + String (choiceSteps)
          + " programs=" + programList (*inst).replaceCharacter (' ', '_')
          + " names=" + names.replaceCharacter (' ', '_')
          + " values=" + values.replaceCharacter (' ', '_'));

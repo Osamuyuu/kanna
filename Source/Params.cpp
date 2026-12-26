@@ -24,15 +24,42 @@ namespace
         return r;
     }
 
-    // a comma is a decimal point ("3,5"): no value here reaches a thousand. U+2212 is the minus sign of a text editor
-    float numberIn (const juce::String& s)
+    /** Typed text in plain characters: full-width digits, letters and signs (from an input method), the minus sign, the
+        dashes and the spaces that are not ASCII. */
+    juce::String plainText (const juce::String& text)
     {
-        return s.replaceCharacter (',', '.').replaceCharacter ((juce::juce_wchar) 0x2212, '-').retainCharacters ("-0123456789.").getFloatValue();
+        juce::String t;
+        for (auto p = text.getCharPointer(); ! p.isEmpty();)
+        {
+            auto c = p.getAndAdvance();
+            if (c >= 0xFF01 && c <= 0xFF5E)
+                c = (juce::juce_wchar) (c - 0xFEE0);
+            else if (c == 0x2212 || c == 0x2013 || c == 0x2014)                     // minus sign, en dash, em dash
+                c = '-';
+            else if (c == 0x3000 || c == 0x00A0 || c == 0x2009 || c == 0x202F)      // wide, no-break and thin spaces
+                c = ' ';
+            t += c;
+        }
+        return t;
     }
+
+    /** A parameter as the host's own text field sees it: typed text goes through plainValueForText(), and text without a
+        number stands for the value the parameter has (JUCE's wrappers take any answer for a value: this one changes
+        nothing). */
+    template <typename Base>
+    struct Typed : Base
+    {
+        using Base::Base;
+        float getValueForText (const juce::String& text) const override
+        {
+            const auto v = plainValueForText (this->paramID, text);
+            return v.has_value() ? this->convertTo0to1 (*v) : static_cast<const juce::AudioProcessorParameter&> (*this).getValue();
+        }
+    };
 
     // (no withLabel() on any of these: the texts end in their unit, a host that adds the label would show "-3.5 dB dB")
 
-    // a cut is shown as a negative level ("-3.5 dB"); typed values are taken as the amount, with or without the sign
+    // a cut is shown as a negative level ("-3.5 dB")
     FloatAttr cutAttr()
     {
         return FloatAttr()
@@ -40,11 +67,10 @@ namespace
             {
                 const auto t = juce::String (std::abs (v), 1);
                 return (t == "0.0" ? t : "-" + t) + " dB";
-            })
-            .withValueFromStringFunction ([] (const juce::String& s) { return std::abs (numberIn (s)); });
+            });
     }
 
-    // a boost is shown with its sign ("+3.5 dB"); typed values are taken as the amount too, with or without a sign
+    // a boost is shown with its sign ("+3.5 dB")
     FloatAttr boostAttr()
     {
         return FloatAttr()
@@ -52,8 +78,7 @@ namespace
             {
                 const auto t = juce::String (std::abs (v), 1);
                 return (t == "0.0" ? t : "+" + t) + " dB";
-            })
-            .withValueFromStringFunction ([] (const juce::String& s) { return std::abs (numberIn (s)); });
+            });
     }
 
     FloatAttr harmAttr()
@@ -63,8 +88,7 @@ namespace
             {
                 const float r = std::round (v);
                 return (std::abs (v - r) < 0.05f ? juce::String (juce::roundToInt (r)) : juce::String (v, 1)) + " %";
-            })
-            .withValueFromStringFunction ([] (const juce::String& s) { return numberIn (s); });
+            });
     }
 
     FloatAttr outputAttr()
@@ -74,8 +98,7 @@ namespace
             {
                 const auto t = juce::String (std::abs (v), 1);
                 return (t == "0.0" ? t : (v > 0.0f ? "+" : "-") + t) + " dB";
-            })
-            .withValueFromStringFunction ([] (const juce::String& s) { return numberIn (s); });
+            });
     }
 
     // version hint 1 = the parameters of Kanna 1.0, 2 = those added in 1.1, 3 = the one added in 1.2: an Audio Unit
@@ -95,11 +118,91 @@ float boostToProportion (float boostDb) noexcept
     return r.convertTo0to1 (juce::jlimit (0.0f, kBoostMaxDb, boostDb));
 }
 
+bool parseNumber (const juce::String& text, float& value, bool thousands)
+{
+    const auto t = plainText (text);
+    const int length = t.length();
+    auto at = [&] (int k) { return k >= 0 && k < length ? t[k] : (juce::juce_wchar) 0; };
+    auto isDigit = [&] (int k) { return at (k) >= '0' && at (k) <= '9'; };
+
+    int i = 0;
+    while (i < length && ! isDigit (i))
+        ++i;
+    if (i == length)
+        return false;
+
+    // in front of it: the point of ".5", the sign (also of "- 3")
+    const int first = i;
+    const bool pointFirst = at (i - 1) == '.' || at (i - 1) == ',';
+    int before = pointFirst ? i - 2 : i - 1;
+    while (at (before) == ' ' || at (before) == '+')
+        --before;
+    juce::String number (at (before) == '-' ? "-" : "");
+    if (pointFirst)
+        number += '.';
+    while (isDigit (i))
+        number += at (i++);
+
+    if (! pointFirst)
+    {
+        // groups of three digits, after one to three digits that are not a lone 0
+        int end = i;
+        if (i - first <= 3 && ! (i - first == 1 && at (first) == '0'))
+            while ((at (end) == ',' || at (end) == ' ') && isDigit (end + 1) && isDigit (end + 2) && isDigit (end + 3) && ! isDigit (end + 4))
+                end += 4;
+        if (thousands || (at (end) == '.' && isDigit (end + 1)))
+            for (; i < end; ++i)
+                if (isDigit (i))
+                    number += at (i);
+        if ((at (i) == '.' || at (i) == ',') && isDigit (i + 1))
+        {
+            number += '.';
+            for (++i; isDigit (i); ++i)
+                number += at (i);
+        }
+    }
+    value = number.getFloatValue();
+    return true;
+}
+
+std::optional<float> plainValueForText (const juce::String& paramID, const juce::String& text)
+{
+    float v = 0.0f;
+    for (int b = 0; b < kNumBands; ++b)
+    {
+        if (paramID == freqId (b))
+        {
+            // "1200", "1,200 Hz", "1.2 kHz", "1.2k"; none of them is below 20 Hz: "10" is 10 kHz. The nearest position
+            const bool kilo = plainText (text).containsAnyOf ("kK");
+            if (! parseNumber (text, v, ! kilo))
+                return std::nullopt;
+            double hz = std::abs ((double) v);
+            if (kilo || hz < 20.0)
+                hz *= 1000.0;
+            int best = 0;
+            for (int i = 1; i < kNumFreqs[b]; ++i)
+                if (std::abs (std::log (juce::jmax (1.0, hz) / kFreqHz[b][i])) < std::abs (std::log (juce::jmax (1.0, hz) / kFreqHz[b][best])))
+                    best = i;
+            return (float) best;
+        }
+        // a cut and a boost are typed as the amount, with or without the sign
+        if (paramID == cutId (b) || paramID == boostId (b))
+        {
+            if (! parseNumber (text, v))
+                return std::nullopt;
+            return juce::jmin (std::abs (v), paramID == cutId (b) ? kCutMaxDb : kBoostMaxDb);
+        }
+    }
+    if (! (paramID == pid::harm || paramID == pid::output) || ! parseNumber (text, v))
+        return std::nullopt;
+    return paramID == pid::harm ? juce::jlimit (0.0f, kHarmMax, v) : juce::jlimit (-kOutputRange, kOutputRange, v);
+}
+
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout l;
-    using Choice = juce::AudioParameterChoice;
-    using Float = juce::AudioParameterFloat;
+    using Choice = Typed<juce::AudioParameterChoice>;
+    using Float = Typed<juce::AudioParameterFloat>;
 
     l.add (std::make_unique<Choice> (id (pid::lowFreq), "Low Freq", juce::StringArray { "60 Hz", "250 Hz", "400 Hz" }, kDefaultFreq[Low]));
     l.add (std::make_unique<Float> (id (pid::lowCut), "Low Cut Amount", cutRange(), 0.0f, cutAttr()));
