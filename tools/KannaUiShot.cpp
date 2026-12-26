@@ -10,11 +10,13 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
+#include "DrawnText.h"
 
 using namespace juce;
 using namespace kanna;
@@ -139,12 +141,13 @@ struct FakePeer : ComponentPeer
     void toBehind (ComponentPeer*) override                             {}
     bool isFocused() const override                                     { return false; }
     void grabFocus() override                                           {}
-    void repaint (const Rectangle<int>&) override                       {}
+    void repaint (const Rectangle<int>&) override                       { ++repaints; }
     void performAnyPendingRepaintsNow() override                        {}
     void setAlpha (float) override                                      {}
     StringArray getAvailableRenderingEngines() override                 { return { "none" }; }
     void textInputRequired (Point<int>, TextInputTarget&) override      {}
     Rectangle<int> bounds;
+    int repaints = 0;                                                   // how often something in the window asked to be drawn again
 };
 
 struct Stage : Component
@@ -1772,6 +1775,608 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         view = &ed->getView();
         settle();
         check1 ("V1 damaged settings file -> the Simple view at 100 %", view->getShownView() == ViewId::Simple && ed->getWidth() == 1176);
+    }
+
+    // ================================================================ V the Simple view
+    // The window is the one just opened: Simple, 100 %, Sakura, nothing saved.
+    const File settingsFile = ThemeManager::getSettingsFile();
+    auto savedValue = [&] (const String& key)
+    {
+        if (const auto xml = parseXML (settingsFile))
+            for (auto* e : xml->getChildWithTagNameIterator ("VALUE"))
+                if (e->getStringAttribute ("name") == key)
+                    return e->getStringAttribute ("val");
+        return String();
+    };
+    auto reopen = [&]
+    {
+        edOwner.reset();
+        edOwner.reset (proc->createEditor());
+        ed = dynamic_cast<KannaAudioProcessorEditor*> (edOwner.get());
+        view = &ed->getView();
+        for (int b = 0; b < kNumBands; ++b)
+            view->module (b).selector.setAnimationForTesting (false);
+        settle();
+    };
+    auto allToDefault = [&]
+    {
+        for (auto* p : proc->getParameters())
+            p->setValueNotifyingHost (p->getDefaultValue());
+        settle();
+    };
+    auto bandName = [] (int b) { return String (b == Low ? "LOW" : b == Mid ? "MID" : "HIGH"); };
+
+    // ---------------------------------------------------------------- V2 each of its controls, and the display after the host
+    {
+        reopen();
+        allToDefault();
+        check1 ("V2 only what the Simple view needs is there: no BOOST, HARMONICS amount or TUBE",
+                view->getShownView() == ViewId::Simple && ! view->low.boost.isVisible() && ! view->mid.boostValue.isVisible() && ! view->high.boost.isVisible()
+                    && ! view->harmKnob.isVisible() && ! view->harmValue.isVisible() && ! view->tubeLever.isVisible()
+                    && view->low.cut.isVisible() && view->high.value.isVisible() && view->mid.selector.isRow() && view->meter.isVisible()
+                    && view->outputKnob.isVisible() && view->outputValue.isVisible() && view->lever.isVisible());
+        struct K { PointerKnob& knob; ValueBox& box; juce::String id, typed; float value; juce::String shown, byHost; };
+        for (const auto& k : { K { view->low.cut, view->low.value, pid::lowCut, "6.5", 6.5f, "-6.5 dB", "-9.0 dB" },
+                               K { view->mid.cut, view->mid.value, pid::midCut, "-3,5", 3.5f, "-3.5 dB", "-9.0 dB" },
+                               K { view->high.cut, view->high.value, pid::highCut, "12 dB", 12.0f, "-12.0 dB", "-9.0 dB" },
+                               K { view->outputKnob, view->outputValue, pid::output, "-2.5", -2.5f, "-2.5 dB", "+9.0 dB" } })
+        {
+            const auto c = centreOf (k.knob);
+            const String name = "V2 " + k.id + ": ";
+            dragRaw (k.knob, c, c + Point<float> (0.0f, -40.0f), left);
+            const float dragged = get (k.id);
+            check1 (name + "a drag up turns it (" + String (dragged, 2) + " dB)", dragged > 0.3f);
+            wheelRaw (k.knob, notch);
+            check1 (name + "a wheel notch turns it further (" + String (get (k.id), 2) + " dB)", get (k.id) > dragged + 0.05f);
+            check1 (name + "... Undo lit", view->undoButton.isEnabled());
+            doubleClickRaw (k.knob, c);
+            check (name + "double-click = its default", get (k.id), 0.0f, 0.0f);
+            typeInto (k.box, k.typed);
+            check (name + "\"" + k.typed + "\" typed", get (k.id), k.value, 0.001f);
+            check1 (name + "... shown as " + k.shown, k.box.getText() == k.shown);
+            setP (k.id, 9.0f);
+            settle();
+            check (name + "moved by the host: the knob follows", (float) k.knob.getValue(), 9.0f, 0.01f);
+            check1 (name + "... and its value box (" + k.box.getText() + ")", k.box.getText() == k.byHost);
+        }
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            auto& s = view->module (b).selector;
+            const String name = "V2 " + bandName (b) + " frequency: ";
+            const int last = s.getNumPositions() - 1;
+            bool clicks = true;
+            for (int i : { last, 0, 1, last })
+            {
+                clickRaw (s, s.numberCentre (i), left);
+                clicks = clicks && get (freqId (b)) == (float) i && s.getIndex() == i;
+            }
+            check1 (name + "each button chooses its frequency", clicks);
+            fastClicks (s, s.numberCentre (0), 2);
+            check (name + "a button double-clicked = that button", get (freqId (b)), 0.0f, 0.0f);
+            dragRaw (s, s.numberCentre (0), s.numberCentre (last), left);
+            check (name + "a drag along the row ends on the button under the mouse", get (freqId (b)), (float) last, 0.0f);
+            dragRaw (s, s.numberCentre (0), s.numberCentre (0).translated (0.0f, 200.0f), left);
+            check (name + "a press let go below the row: nothing chosen", get (freqId (b)), (float) last, 0.0f);
+            setP (freqId (b), 0.0f);
+            dragRaw (s, s.numberCentre (last), s.numberCentre (last).translated (3.0f, -9.0f), left);
+            check (name + "a press with a shaky hand counts", get (freqId (b)), (float) last, 0.0f);
+            wheelRaw (s, -notch);
+            check (name + "a wheel notch = the next one down", get (freqId (b)), (float) (last - 1), 0.0f);
+            press (view->undoButton);
+            check (name + "... Undo takes it back", get (freqId (b)), (float) last, 0.0f);
+            setP (freqId (b), 0.0f);
+            check (name + "moved by the host: the row follows", (float) s.getIndex(), 0.0f, 0.0f);
+        }
+        clickRaw (view->lever, view->lever.leverCentre(), left);
+        check1 ("V2 a click on the IN lever: bypass, lamp out", get (pid::bypass) == 1.0f && ! view->lever.isUp() && ! view->lever.isLampLit());
+        clickRaw (view->lever, view->lever.leverCentre(), left);
+        check1 ("V2 ... and another: in circuit again", get (pid::bypass) == 0.0f && view->lever.isLampLit());
+        check1 ("V2 hints: the cut knob, the row of frequencies (as buttons), OUTPUT, IN, the meter",
+                view->hintFor (&view->low.cut).startsWith ("LOW CUT") && view->hintFor (&view->low.selector).startsWith (ko (u8"LOW 주파수"))
+                    && ! view->hintFor (&view->low.selector).contains (ko (u8"노브")) && view->hintFor (&view->high.selector).startsWith (ko (u8"HIGH 주파수"))
+                    && view->hintFor (&view->outputKnob).startsWith ("OUTPUT") && view->hintFor (&view->lever).startsWith ("IN")
+                    && view->hintFor (&view->meter).startsWith ("HARMONICS") && view->hintFor (view) == MainView::defaultHint (ViewId::Simple));
+    }
+
+    // ---------------------------------------------------------------- V3 what only the Full view shows is never hidden silently
+    {
+        allToDefault();
+        const String plain = view->hintFor (&view->fullButton);
+        auto shows = [&] (const String& what, const String& label, const String& list)
+        {
+            view->runTimerNow();
+            const auto hint = view->hintFor (&view->fullButton);
+            const String want = list.isEmpty() ? plain : ko (u8"Full에서 바꾼 설정 ") + label.retainCharacters ("0123456789") + ko (u8"개: ") + list;
+            check1 ("V3 " + what + ": " + view->fullButton.getButtonText() + (list.isEmpty() ? String() : " / " + hint),
+                    view->fullButton.getButtonText() == label && hint == want);
+        };
+        check1 ("V3 the hints of the two halves say what each shows", view->hintFor (&view->simpleButton).startsWith ("Simple") && plain.startsWith ("Full ")
+                                                                        && plain.contains ("BOOST") && plain.contains ("HARMONICS") && plain.contains ("TUBE"));
+        shows ("everything at its default", "Full", {});
+        for (const auto& id : { pid::lowCut, pid::midCut, pid::highCut })
+            setP (id, 6.0f);
+        setP (pid::lowFreq, 2.0f);
+        setP (pid::midFreq, 1.0f);
+        setP (pid::highFreq, 0.0f);
+        setP (pid::output, -4.0f);
+        setP (pid::bypass, 1.0f);
+        shows ("what the Simple view has itself does not count (cuts, frequencies, OUTPUT, IN)", "Full", {});
+        allToDefault();
+        for (int b = 0; b < kNumBands; ++b)
+        {
+            setP (boostId (b), 2.0f + (float) b);
+            shows (bandName (b) + " BOOST", "Full (1)", bandName (b) + " BOOST +" + String (2 + b) + ".0 dB");
+            setP (boostId (b), 0.04f);
+            shows ("a " + bandName (b) + " BOOST that reads 0.0 dB", "Full", {});
+            setP (boostId (b), 0.0f);
+        }
+        setP (pid::harm, 50.0f);
+        shows ("HARMONICS 50 % and no cut (nothing for it to scale)", "Full", {});
+        setP (pid::midCut, 3.0f);
+        shows ("... with a cut", "Full (1)", "HARMONICS 50 %");
+        setP (pid::harm, 100.0f);
+        shows ("... at 100 % again", "Full", {});
+        setP (pid::tube, 0.0f);
+        shows ("TUBE off (on is its default)", "Full (1)", ko (u8"TUBE 꺼짐"));
+        for (int b = 0; b < kNumBands; ++b)
+            setP (boostId (b), 6.0f);
+        setP (pid::harm, 199.9f);
+        shows ("all of them", "Full (5)", ko (u8"LOW BOOST +6.0 dB, MID BOOST +6.0 dB, HIGH BOOST +6.0 dB, HARMONICS 199.9 %, TUBE 꺼짐"));
+        const float needs = GlyphArrangement::getStringWidth (view->hintLabel.getFont(), view->hintFor (&view->fullButton));
+        check1 ("V3 ... the longest list fits the hint bar (" + String (needs, 0) + " of " + String (view->hintLabel.getWidth()) + " px)", needs <= (float) view->hintLabel.getWidth());
+        setP (pid::bypass, 1.0f);
+        shows ("... with IN down as well (that lever is in the Simple view)", "Full (5)",
+               ko (u8"LOW BOOST +6.0 dB, MID BOOST +6.0 dB, HIGH BOOST +6.0 dB, HARMONICS 199.9 %, TUBE 꺼짐"));
+        allToDefault();
+        shows ("back at the defaults", "Full", {});
+    }
+
+    // ---------------------------------------------------------------- V1 the switch: saved, restored, followed; nothing but the view changes
+    {
+        press (view->fullButton);
+        check1 ("V1 Full is saved (\"" + savedValue ("view") + "\")", savedValue ("view") == "Full");
+        reopen();
+        check1 ("V1 ... and the next window opens with it", view->getShownView() == ViewId::Full && view->low.boost.isVisible());
+        view->settingsMenuChosen (2);
+        view->settingsMenuChosen (12);
+        press (view->simpleButton);
+        check1 ("V1 Simple is saved; theme and scale stay in the file", savedValue ("view") == "Simple" && savedValue ("theme") == "Dark" && savedValue ("scale") == "1.25");
+        reopen();
+        check1 ("V1 ... and restored, all three", view->getShownView() == ViewId::Simple && currentTheme() == ThemeId::Dark && ed->getWidth() == 1470);
+        view->settingsMenuChosen (1);
+        view->settingsMenuChosen (11);
+
+        // a second instance follows at once, either way
+        {
+            auto otherProc = std::make_unique<KannaAudioProcessor>();
+            std::unique_ptr<AudioProcessorEditor> otherEd (otherProc->createEditor());
+            auto& other = dynamic_cast<KannaAudioProcessorEditor*> (otherEd.get())->getView();
+            press (view->fullButton);
+            check1 ("V1 a second window follows at once", other.getShownView() == ViewId::Full && other.harmKnob.isVisible() && other.fullButton.getToggleState());
+            press (other.simpleButton);
+            check1 ("V1 ... and the first one follows it", view->getShownView() == ViewId::Simple && ! view->harmKnob.isVisible() && view->simpleButton.getToggleState());
+        }
+
+        // no parameter, no undo step, no "the session changed", nothing in the session
+        struct Host : AudioProcessorListener
+        {
+            void audioProcessorParameterChanged (AudioProcessor*, int, float) override { ++calls; }
+            void audioProcessorChanged (AudioProcessor*, const ChangeDetails&) override { ++calls; }
+            void audioProcessorParameterChangeGestureBegin (AudioProcessor*, int) override { ++calls; }
+            void audioProcessorParameterChangeGestureEnd (AudioProcessor*, int) override { ++calls; }
+            int calls = 0;
+        } host;
+        proc->undoManager.clearUndoHistory();
+        typeInto (view->low.value, "4");
+        MemoryBlock before, after;
+        proc->getStateInformation (before);
+        proc->addListener (&host);
+        for (int k = 0; k < 20; ++k)
+            clickRaw (k % 2 == 0 ? view->fullButton : view->simpleButton, { 10.0f, 10.0f }, left);
+        for (int k = 0; k < 21; ++k)
+            press (k % 2 == 0 ? view->fullButton : view->simpleButton);
+        settle();
+        proc->removeListener (&host);
+        proc->getStateInformation (after);
+        check ("V1 switched 21 times: calls the host gets (parameters, gestures, \"changed\")", (float) host.calls, 0.0f, 0.0f);
+        check1 ("V1 ... the session is the same, byte for byte", before == after);
+        press (view->undoButton);
+        check ("V1 ... Undo takes back the edit made before (no step of its own)", get (pid::lowCut), 0.0f, 0.0f);
+        check1 ("V1 ... and there is nothing more to undo", ! view->undoButton.isEnabled());
+
+        // damaged, half-right and read-only settings files
+        for (const char* text : { "", "not a settings file", "<PROPERTIES><VALUE name=\"view\" val=\"Banana\"/></PROPERTIES>", "<PROPERTIES><VALUE name=\"view\"/>" })
+        {
+            edOwner.reset();
+            settingsFile.replaceWithText (text);
+            reopen();
+            const bool simple = view->getShownView() == ViewId::Simple;
+            press (view->fullButton);
+            reopen();
+            check1 ("V1 settings file \"" + String (text).substring (0, 45) + "\": Simple, and a choice is saved again", simple && view->getShownView() == ViewId::Full);
+        }
+        settingsFile.setReadOnly (true);
+        press (view->simpleButton);
+        check1 ("V1 a settings file that cannot be written: the view changes all the same", view->getShownView() == ViewId::Simple && view->mid.selector.isRow());
+        settingsFile.setReadOnly (false);
+        press (view->fullButton);
+        reopen();
+        check1 ("V1 ... writable again: saved", view->getShownView() == ViewId::Full);
+    }
+
+    // ---------------------------------------------------------------- V7 switching in the middle of something
+    {
+        allToDefault();
+        auto typing = [] (ValueBox& box, const String& text)
+        {
+            box.showEditor();
+            if (auto* te = box.getCurrentTextEditor())
+                te->setText (text, false);
+        };
+        typing (view->low.value, "7.5");
+        press (view->simpleButton);
+        check1 ("V7 a value being typed when the view changes is applied, the text box closed", get (pid::lowCut) == 7.5f && ! view->low.value.isBeingEdited()
+                                                                                                    && view->low.value.getText() == "-7.5 dB");
+        press (view->fullButton);
+        typing (view->mid.boostValue, "1.5");
+        press (view->simpleButton);
+        check1 ("V7 ... also in a box the other view does not have", get (pid::midBoost) == 1.5f && ! view->mid.boostValue.isBeingEdited() && ! view->mid.boostValue.isVisible());
+        allToDefault();
+
+        // the mouse stays where it is on the screen while another window switches the view: the knob moves away under it
+        auto& knob = view->low.cut;
+        auto dragOver = [&] (PointerKnob& k, bool switching)
+        {
+            press (view->fullButton);
+            const int b0 = gestures.begins, e0 = gestures.ends;
+            const auto down = view->getLocalPoint (&k, centreOf (k));
+            auto at = [&] (float dy) { return k.getLocalPoint (view, down.translated (0.0f, dy)); };
+            k.mouseDown (mk (k, at (0), at (0), 1, false, left));
+            view->mouseDown (mk (k, at (0), at (0), 1, false, left));
+            k.mouseDrag (mk (k, at (-30), at (0), 1, true, left));
+            const float half = get (k.getParameter()->getParameterID());
+            if (switching)
+                press (view->simpleButton);
+            const bool still = get (k.getParameter()->getParameterID()) == half;
+            k.mouseDrag (mk (k, at (-50), at (0), 1, true, left));
+            k.mouseUp (mk (k, at (-50), at (0), 1, true, left));
+            view->mouseUp (mk (k, at (-50), at (0), 1, true, left));
+            const float value = get (k.getParameter()->getParameterID());
+            const bool balanced = gestures.begins == b0 + 1 && gestures.ends == e0 + 1;
+            press (view->undoButton);
+            return std::make_tuple (value, still && balanced && get (k.getParameter()->getParameterID()) == 0.0f);
+        };
+        const auto [plainDrag, plainOk] = dragOver (knob, false);
+        const auto [switchedDrag, switchedOk] = dragOver (knob, true);
+        check ("V7 LOW CUT dragged while the view changes: the same value as without (dB)", switchedDrag, plainDrag, 0.01f);
+        check1 ("V7 ... nothing jumps, one gesture, one Undo", plainOk && switchedOk);
+        const auto [boostDrag, boostOk] = dragOver (view->mid.boost, true);
+        check1 ("V7 MID BOOST dragged while the view that has it goes away (" + String (boostDrag, 2) + " dB): one gesture, one Undo", boostDrag > 0.3f && boostOk);
+        press (view->fullButton);
+        {
+            auto& s = view->low.selector;
+            const auto on = s.knobCentre();
+            const auto where = view->getLocalPoint (&s, on);
+            s.mouseDown (mk (s, on, on, 1, false, left));
+            view->mouseDown (mk (s, on, on, 1, false, left));
+            press (view->simpleButton);
+            const auto now = s.getLocalPoint (view, where);
+            s.mouseDrag (mk (s, now, now, 1, true, left));
+            s.mouseUp (mk (s, now, now, 1, false, left));
+            check ("V7 a press on the selector's knob, let go over the row of buttons: nothing chosen", get (pid::lowFreq), 0.0f, 0.0f);
+            clickRaw (s, s.numberCentre (1), left);
+            check ("V7 ... the next click counts", get (pid::lowFreq), 1.0f, 0.0f);
+        }
+
+        // the way JUCE delivers the mouse, through the window that exists only in memory
+        allToDefault();
+        Stage stage;
+        stage.setSize (ed->getWidth(), ed->getHeight());
+        stage.addAndMakeVisible (*ed);
+        stage.setVisible (true);
+        stage.addToDesktop (0);
+        if (auto* peer = dynamic_cast<FakePeer*> (stage.getPeer()))
+        {
+            const auto type = MouseInputSource::InputSourceType::mouse;
+            auto send = [&] (Component& c, Point<float> p, bool down, int msLater = 1)
+            {
+                clock += msLater;
+                peer->handleMouseEvent (type, stage.getLocalPoint (&c, p), down ? left : ModifierKeys(), MouseInputSource::defaultPressure,
+                                        MouseInputSource::defaultOrientation, clock);
+            };
+            auto realClick = [&] (Component& c, Point<float> p)
+            {
+                send (c, p, false, 2000);
+                send (c, p, true);
+                send (c, p, false);
+            };
+            realClick (view->fullButton, centreOf (view->fullButton));
+            check1 ("V1 real mouse: one click on Full", view->getShownView() == ViewId::Full);
+            realClick (view->simpleButton, centreOf (view->simpleButton));
+            check1 ("V1 real mouse: one click on Simple", view->getShownView() == ViewId::Simple);
+            auto& s = view->mid.selector;
+            realClick (s, s.numberCentre (2));
+            check ("V2 real mouse: a click on 1.2k", get (pid::midFreq), 2.0f, 0.0f);
+            check1 ("V2 real mouse: ... Undo lit at once", view->undoButton.isEnabled());
+            press (view->undoButton);
+            check ("V2 real mouse: ... one Undo", get (pid::midFreq), 0.0f, 0.0f);
+            send (s, s.numberCentre (0), false, 2000);
+            send (s, s.numberCentre (0), true);
+            for (int k = 1; k <= 8; ++k)
+                send (s, s.numberCentre (0) + (s.numberCentre (2) - s.numberCentre (0)) * ((float) k / 8.0f), true);
+            send (s, s.numberCentre (2), false);
+            check ("V2 real mouse: a drag along the row", get (pid::midFreq), 2.0f, 0.0f);
+            press (view->undoButton);
+            check ("V2 real mouse: ... one Undo takes back the whole drag", get (pid::midFreq), 0.0f, 0.0f);
+            // a value typed, then a click on the other view without Enter: both happen
+            view->high.value.showEditor();
+            if (auto* te = view->high.value.getCurrentTextEditor())
+                te->setText ("2.5", false);
+            realClick (view->fullButton, centreOf (view->fullButton));
+            check1 ("V7 real mouse: a value typed, then one click on Full: applied and switched", get (pid::highCut) == 2.5f && view->getShownView() == ViewId::Full);
+            allToDefault();
+            // the settings menu open while another window switches the view
+            view->createSettingsMenu().showMenuAsync (PopupMenu::Options().withParentComponent (&stage).withTargetComponent (&view->gearButton), [] (int) {});
+            press (view->simpleButton);
+            settle();
+            press (view->fullButton);
+            PopupMenu::dismissAllActiveMenus();
+            settle();
+            check1 ("V7 the settings menu open while the view changes: nothing happens to either", view->getShownView() == ViewId::Full);
+            send (*view, { 600.0f, 60.0f }, false, 2000);       // the mouse over an empty part of the panel
+            for (auto v : { ViewId::Simple, ViewId::Full })
+            {
+                press (v == ViewId::Simple ? view->simpleButton : view->fullButton);
+                settle();
+                peer->performAnyPendingRepaintsNow();
+                for (int k = 0; k < 5; ++k)
+                    view->runTimerNow();
+                const int start = peer->repaints;
+                for (int k = 0; k < 100; ++k)
+                    view->runTimerNow();
+                check ("V6 " + String (viewName (v)) + " at rest: parts of the window asked to be drawn again in 100 timer ticks", (float) (peer->repaints - start), 0.0f, 0.0f);
+            }
+        }
+        stage.removeFromDesktop();
+        stage.removeChildComponent (ed);
+
+        // the window closed right after the click, with nothing in between
+        const int b0 = gestures.begins, e0 = gestures.ends;
+        press (view->simpleButton);
+        edOwner.reset();
+        reopen();
+        press (view->fullButton);
+        edOwner.reset();
+        reopen();
+        check1 ("V7 the window closed right after a switch: it opens as chosen last, no gesture left open", view->getShownView() == ViewId::Full && gestures.begins - b0 == gestures.ends - e0);
+    }
+
+    // ---------------------------------------------------------------- V4 every text that is drawn, measured: how large it is, how well
+    // it stands out against the picture behind it, that none is cut off, squeezed or over another (tools/DrawnText.h)
+    {
+        struct Seen { DrawnText t; String kind; };
+        auto kindOf = [] (const String& s)
+        {
+            if (StringArray { "KANNA", "LOW", "MID", "HIGH", "HARMONICS", "OUTPUT", "TUBE", "IN" }.contains (s))
+                return String ("name");
+            if (s.containsOnly ("0123456789.+-k%") || s == "dB")
+                return String ("number");
+            for (auto c = s.getCharPointer(); ! c.isEmpty(); ++c)
+                if (*c >= 0xac00)
+                    return String ("caption");
+            return String ("other");
+        };
+        // the window is drawn once more, part by part, by a context that writes the texts down and leaves them out of the picture
+        auto drawnTexts = [&] (float scale)
+        {
+            Image bare (Image::RGB, roundToInt ((float) geo::kWidth * scale), roundToInt ((float) geo::kHeight * scale), true, SoftwareImageType());
+            std::vector<Seen> all;
+            {
+                TextSpy spy (bare, scale, false);
+                Graphics g (spy);
+                g.addTransform (AffineTransform::scale (scale));
+                auto take = [&] (std::function<String (const String&)> kind)
+                {
+                    dropEdges (spy.texts);
+                    for (const auto& t : spy.texts)
+                        all.push_back ({ t, kind (t.text) });
+                    spy.texts.clear();
+                };
+                drawFaceplate (g, pal(), view->getShownView());
+                take (kindOf);
+                for (auto* c : view->getChildren())
+                    if (c->isVisible())
+                    {
+                        {
+                            Graphics::ScopedSaveState state (g);
+                            g.reduceClipRegion (c->getBounds());
+                            g.setOrigin (c->getPosition());
+                            c->paintEntireComponent (g, false);
+                        }
+                        const bool value = dynamic_cast<ValueBox*> (c) != nullptr || dynamic_cast<StepSelector*> (c) != nullptr;
+                        take ([&] (const String&) { return String (value ? "value" : c == &view->hintLabel ? "hint" : ! c->isEnabled() ? "greyed" : "other"); });
+                    }
+            }
+            for (auto& s : all)
+                s.t.contrast = contrastBehind (bare, s.t.box * scale, s.t.colour);
+            return all;
+        };
+        auto widest = [&] (bool on)
+        {
+            allToDefault();
+            proc->undoManager.clearUndoHistory();
+            if (on)
+            {
+                for (int b = 0; b < kNumBands; ++b)
+                {
+                    setP (cutId (b), 12.0f);
+                    setP (boostId (b), 6.0f);
+                }
+                setP (pid::harm, 199.9f);
+                setP (pid::tube, 0.0f);
+                typeInto (view->outputValue, "-12");        // (an edit: Undo is lit)
+            }
+            view->runTimerNow();
+        };
+        for (auto v : { ViewId::Simple, ViewId::Full })
+            for (int theme : { 1, 2 })
+            {
+                press (v == ViewId::Simple ? view->simpleButton : view->fullButton);
+                view->settingsMenuChosen (theme);
+                const bool simple = v == ViewId::Simple;
+                const String where = "V4 " + String (viewName (v)) + ", " + themeName (currentTheme());
+                std::map<String, float> smallest, weakest;
+                std::map<String, String> weakestText;
+                StringArray thin, clipped, over;
+                int count = 0;
+                for (bool wide : { false, true })
+                {
+                    widest (wide);
+                    const auto texts = drawnTexts (1.0f);
+                    count = (int) texts.size();
+                    for (const auto& [t, kind] : texts)
+                    {
+                        if (! smallest.count (kind) || t.height < smallest[kind])
+                            smallest[kind] = t.height;
+                        const String group = kind == "greyed" ? "greyed" : "text";
+                        if (! weakest.count (group) || t.contrast < weakest[group])
+                        {
+                            weakest[group] = t.contrast;
+                            weakestText[group] = t.text;
+                        }
+                        if (simple && (kind == "name" || kind == "value") && ! t.bold)
+                            thin.add (t.text);
+                    }
+                }
+                String line = "    " + where + " (" + String (count) + " texts, sizes at 100 %):";
+                for (const auto& [kind, h] : smallest)
+                    line << " " << kind << " " << String (h, 1) << ",";
+                say (line + " lowest contrast " + String (weakest["text"], 2) + " (" + weakestText["text"] + "), greyed out " + String (weakest["greyed"], 2));
+                auto least = [&] (const char* kind, float px) { return smallest.count (kind) && smallest[kind] >= px - 0.01f; };
+                check1 (where + ": sizes (names, values, captions, hint bar, numbers, the rest)",
+                        simple ? least ("name", 18.0f) && least ("value", 18.0f) && least ("caption", 15.0f) && least ("hint", 15.0f)
+                                     && least ("number", 14.0f) && least ("other", 14.0f) && least ("greyed", 14.0f)
+                               : least ("name", 14.0f) && least ("value", 14.0f) && least ("hint", 15.0f) && least ("number", 13.0f)
+                                     && least ("other", 13.0f) && least ("greyed", 13.0f));
+                check1 (where + ": names and values in bold (" + thin.joinIntoString (", ") + ")", thin.isEmpty());
+                check1 (where + ": every text at 4.5 : 1 or more against what is behind it", weakest["text"] >= 4.5f);
+                check1 (where + ": a greyed out button's text at 3 : 1 or more", weakest["greyed"] >= 3.0f);
+                for (float scale : kScales)
+                {
+                    const auto texts = drawnTexts (scale);
+                    for (size_t i = 0; i < texts.size(); ++i)
+                    {
+                        const auto& a = texts[i].t;
+                        if (a.cutOff || a.squeezed)
+                            clipped.add (a.text + " (" + String (scale, 2) + ")");
+                        for (size_t j = i + 1; j < texts.size(); ++j)
+                            if (a.box.intersects (texts[j].t.box))
+                                over.add (a.text + " / " + texts[j].t.text + " (" + String (scale, 2) + ")");
+                    }
+                }
+                check1 (where + ": at every UI scale no text cut off or squeezed (" + clipped.joinIntoString (", ").substring (0, 200) + ")", clipped.isEmpty());
+                check1 (where + ": ... and none over another (" + over.joinIntoString (", ").substring (0, 200) + ")", over.isEmpty());
+
+                // the lines and shapes that say something, in the picture at 200 %: each against what lies next to it
+                {
+                    allToDefault();
+                    setP (pid::lowCut, 4.0f);           // the pointer at 12 o'clock
+                    view->settingsMenuChosen (14);
+                    settle();
+                    const auto lit = snapshot (*ed);
+                    setP (pid::bypass, 1.0f);
+                    settle();
+                    const auto out = snapshot (*ed);
+                    setP (pid::bypass, 0.0f);
+                    auto at = [] (const Image& img, Point<float> p) { return img.getPixelAt (roundToInt (p.x * 2.0f), roundToInt (p.y * 2.0f)); };
+                    const auto knob = view->low.cut.getBounds().toFloat().getCentre();
+                    const float R = view->low.cut.getProperties()["headRadius"], k = R / geo::kCutRadius;
+                    const auto pivot = simple ? Point<float> (geo::simple::kMeterX, geo::simple::kMeterY)
+                                                    + Point<float> (geo::kPivotX - geo::kMeterX, geo::kPivotY - geo::kMeterY) * geo::simple::kMeterScale
+                                              : Point<float> (geo::kPivotX, geo::kPivotY);
+                    const float ms = simple ? geo::simple::kMeterScale : 1.0f, a = geo::kNeedleMinDeg * MathConstants<float>::pi / 180.0f;
+                    auto onNeedle = [&] (float radius, float aside) { return pivot + Point<float> (std::sin (a), -std::cos (a)) * (radius * ms) + Point<float> (std::cos (a), std::sin (a)) * aside; };
+                    const auto lamp = view->lever.getPosition().toFloat() + view->lever.lampCentre();
+                    std::vector<std::pair<String, float>> shapes;
+                    shapes.push_back ({ "the knob's pointer line", contrastOf (at (lit, knob.translated (0.0f, -0.67f * R)), at (lit, knob.translated (0.11f * R, -0.67f * R))) });
+                    shapes.push_back ({ "a line of its scale", contrastOf (at (lit, knob.translated (0.0f, -63.5f * k)), at (lit, knob.translated (6.0f, -63.5f * k))) });
+                    shapes.push_back ({ "the needle", contrastOf (at (lit, onNeedle (62.0f, 0.0f)), at (lit, onNeedle (62.0f, -5.0f))) });
+                    shapes.push_back ({ "IN's lamp, lit against out", contrastOf (at (lit, lamp), at (out, lamp)) });
+                    shapes.push_back ({ "IN's lamp, lit against its rim", contrastOf (at (lit, lamp), at (lit, lamp.translated (6.5f * view->lever.getScale(), 0.0f))) });
+                    shapes.push_back ({ "the lit half of the switch against the other", contrastOf (at (lit, view->simpleButton.getPosition().toFloat() + Point<float> (8.0f, 6.0f)),
+                                                                                                     at (lit, view->fullButton.getPosition().toFloat() + Point<float> (8.0f, 6.0f))) });
+                    {
+                        // the lever stands up: the strongest edge met on the way from its middle out to the panel, against the panel
+                        const auto mid = view->lever.getPosition().toFloat() + view->lever.leverCentre() + Point<float> (0.0f, -12.0f * view->lever.getScale());
+                        const float half = 4.4f * view->lever.getScale();
+                        float edge = 0.0f;
+                        for (float x = 0.0f; x <= half + 1.0f; x += 0.5f)
+                            edge = jmax (edge, contrastOf (at (lit, mid.translated (-x, 0.0f)), at (lit, mid.translated (-half - 5.0f, 0.0f))));
+                        shapes.push_back ({ "the IN lever against the panel", edge });
+                    }
+                    if (simple)
+                    {
+                        auto& s = view->mid.selector;       // 500 Hz is chosen
+                        auto corner = [&] (int i) { return s.getPosition().toFloat() + s.buttonBounds (i).getTopLeft() + Point<float> (8.0f, 7.0f); };
+                        shapes.push_back ({ "the chosen frequency against the next", contrastOf (at (lit, corner (0)), at (lit, corner (1))) });
+                    }
+                    float least3 = 100.0f;
+                    line = "    " + where + ":";
+                    for (const auto& [what, c] : shapes)
+                    {
+                        line << " " << what << " " << String (c, 1) << ",";
+                        least3 = jmin (least3, c);
+                    }
+                    say (line.dropLastCharacters (1));
+                    check1 (where + ": lines and shapes that say something at 3 : 1 or more", least3 >= 3.0f);
+                    view->settingsMenuChosen (11);
+                }
+            }
+        view->settingsMenuChosen (1);
+        allToDefault();
+        proc->undoManager.clearUndoHistory();
+    }
+
+    // ---------------------------------------------------------------- V8 pictures with audio running (the ones in docs/ are the 200 % ones)
+    {
+        setP (pid::lowFreq, 1.0f);
+        setP (pid::lowCut, 5.0f);
+        setP (pid::midFreq, 1.0f);
+        setP (pid::midCut, 3.0f);
+        setP (pid::highCut, 2.0f);
+        press (view->simpleButton);
+        for (int theme : { 1, 2 })
+        {
+            view->settingsMenuChosen (theme);
+            const String name = "_simple_" + String (themeName (currentTheme())).toLowerCase();
+            for (int scale : { 10, 14, 11 })
+            {
+                view->settingsMenuChosen (scale);
+                runAudio (1.0);
+                view->runTimerNow();
+                check1 ("V8 live: the needle is off its rest, LOW's lamp is lit", view->meter.getAngleDeg() > -47.0f && view->low.lamp.getBrightness() > 0.12f);
+                shot (name + (scale == 10 ? "_75.png" : scale == 14 ? "_200.png" : ".png"));
+            }
+            setP (pid::lowBoost, 2.0f);
+            setP (pid::highBoost, 3.5f);
+            setP (pid::tube, 0.0f);
+            runAudio (0.5);
+            view->runTimerNow();
+            shot (name + "_full_3.png");
+            setP (pid::tube, 1.0f);
+            press (view->fullButton);
+            view->settingsMenuChosen (14);
+            runAudio (1.0);
+            view->runTimerNow();
+            shot ("_full_" + String (themeName (currentTheme())).toLowerCase() + "_200.png");
+            view->settingsMenuChosen (11);
+            press (view->simpleButton);
+            for (const auto& id : { pid::lowBoost, pid::highBoost })
+                setP (id, 0.0f);
+        }
+        view->settingsMenuChosen (1);
+        allToDefault();
+        proc->undoManager.clearUndoHistory();
     }
 
     // ================================================================ closing the window in the middle of a drag
