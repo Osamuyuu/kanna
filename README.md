@@ -1,20 +1,34 @@
 # Kanna — a cut EQ that gives back harmonics for what it cuts (VST3 / AU)
 
-![Kanna](docs/screenshot.png)
-![Kanna, Dark theme](docs/screenshot_dark.png)
+저음·중음·고음을 깎고, 깎은 만큼 배음을 살짝 더해 소리가 덜 얇아지게 하는 EQ입니다.
 
-**Kanna** (鉋, a Japanese hand plane: it takes off a thin shaving and leaves the surface smooth) is a
-three-band EQ built around cutting. Each band takes what it removed and turns it into a little 2nd and 3rd
-harmonic that is added back after the EQ, so a cut thins the sound less than the same curve alone.
-No cut, no harmonics; the deeper the cut, the more of them (HIGH within a limit set by the octave below
-its corner, see *Things to know*). Since 1.1 every band also has a BOOST of up to 6 dB at the same
-frequency: the exact mirror of a cut of the same amount, and it makes no harmonics. Since 1.2 a TUBE lever adds
-what the tube make-up amplifier and the output transformer of such an equalizer add whatever the EQ does: a
-little 2nd harmonic that grows with the level, and a 3rd that grows towards the lowest notes. The harmonics and
-the panel take after vintage passive tube program equalizers; Kanna is not a copy of any of them.
+![Kanna, Simple 화면](docs/screenshot_simple.png)
+![Kanna, Simple 화면 (Dark 테마)](docs/screenshot_simple_dark.png)
 
-- Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
-- Built with [JUCE](https://juce.com) 9 · no latency · mono and stereo · 32- and 64-bit processing
+## 한눈에 보기
+
+| 컨트롤 | 하는 일 | 언제 돌리나 |
+|---|---|---|
+| **LOW** | 저음을 깎습니다 (0 ~ 12 dB) | 웅웅거리거나 소리가 뭉칠 때 |
+| **MID** | 중음을 깎습니다 (0 ~ 12 dB) | 통 안에서 나는 소리나 콧소리처럼 들릴 때 |
+| **HIGH** | 고음을 깎습니다 (0 ~ 12 dB) | 날카롭거나 쉿 소리가 거슬릴 때 |
+| **주파수 버튼** | 노브 바로 아래. 그 노브가 깎을 자리(Hz)를 고릅니다 | 노브를 돌려도 거슬리는 소리가 남아 있을 때 |
+| **HARMONICS 바늘** | 더해진 배음의 양을 보여 줍니다 | 돌리는 것이 아니라 보는 것. 빨간 구간은 5 %가 넘는 많은 양 |
+| **OUTPUT** | 나가는 크기를 맞춥니다 (-12 ~ +12 dB) | 깎고 나서 소리가 작아졌을 때 |
+| **IN** | 레버를 내리면 원음이 그대로 나갑니다 | 걸기 전과 후를 비교할 때 |
+
+## 이렇게 쓰세요
+
+1. 소리를 틀어 놓고 LOW·MID·HIGH 가운데 거슬리는 쪽의 노브를 위로 끌어 올립니다. 3 dB쯤에서 시작하면 됩니다.
+2. 노브 아래 주파수 버튼을 하나씩 눌러 보고, 거슬리던 소리가 가장 많이 줄어드는 자리에 둡니다. 배음은 깎은 만큼
+   저절로 붙습니다.
+3. IN 레버를 내렸다 올리면서 원음과 비교하고, 작아진 만큼 OUTPUT을 올립니다.
+
+노브를 더블클릭하면 처음 값으로 돌아가고, 숫자 칸을 더블클릭하면 값을 직접 칠 수 있습니다.
+
+처음에는 위 그림의 **Simple** 화면으로 열립니다. 오른쪽 위 `Simple | Full`에서 **Full**을 누르면 밴드별 BOOST, 배음의
+양(HARMONICS 노브), TUBE까지 모든 컨트롤이 나옵니다. 화면만 바뀌고 소리는 그대로입니다. 버튼에 `Full (2)`처럼 숫자가
+붙어 있으면 Full에서만 보이는 설정 2개가 바뀌어 있다는 뜻이고, 마우스를 올리면 맨 아래 줄에 무엇인지 나옵니다.
 
 ## 다운로드 / Download
 
@@ -43,6 +57,28 @@ new one byte for byte: while a DAW has Kanna loaded the old file cannot be repla
 (close the DAW and run it again) instead of reporting success. `제거.bat` likewise says when it could not
 remove the folder. `tests/check_install_bat.py` runs both on copies that install into a temporary folder.
 
+## Full view
+
+![Kanna, Full view](docs/screenshot.png)
+![Kanna, Full view, Dark theme](docs/screenshot_dark.png)
+
+**Kanna** (鉋, a Japanese hand plane: it takes off a thin shaving and leaves the surface smooth) is a
+three-band EQ built around cutting. Each band takes what it removed and turns it into a little 2nd and 3rd
+harmonic that is added back after the EQ, so a cut thins the sound less than the same curve alone.
+No cut, no harmonics; the deeper the cut, the more of them (HIGH within a limit set by the octave below
+its corner, see *Things to know*). Since 1.1 every band also has a BOOST of up to 6 dB at the same
+frequency: the exact mirror of a cut of the same amount, and it makes no harmonics. Since 1.2 a TUBE lever adds
+what the tube make-up amplifier and the output transformer of such an equalizer add whatever the EQ does: a
+little 2nd harmonic that grows with the level, and a 3rd that grows towards the lowest notes. The harmonics and
+the panel take after vintage passive tube program equalizers; Kanna is not a copy of any of them.
+
+- Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
+- Built with [JUCE](https://juce.com) 9 · no latency · mono and stereo · 32- and 64-bit processing
+
+The window opens with the *Simple* view: the three cuts with their frequencies, the meter, OUTPUT and IN, large and each
+with a few words on what it does. *Full*, next to it, shows every control. The switch changes what the window shows and
+nothing else: no parameter, no undo step, nothing in the session.
+
 ## 기능 / Features
 
 | | |
@@ -59,6 +95,7 @@ remove the folder. `tests/check_install_bat.py` runs both on copies that install
 | Meter, lamps | needle: added harmonics, TUBE's included, relative to the output (−60 … −20 dB, 0.1 … 10 %); a lamp per band glows with the harmonics that band's cut adds |
 | Undo / Redo | every click, typed value and run of wheel steps is one step, undoable the moment it ends; what the host changes (automation, its bypass button) is not in it |
 | Presets | none; the one program the plug-in reports to the host is named None |
+| Simple, Full | the switch left of the gear, one click, at the same window size. What only Full shows, is not at its default and has an effect now (a BOOST, HARMONICS while something is cut, TUBE off) is counted on it, `Full (3)`, and listed in its hint; remembered per computer and followed by every open window |
 | Hint bar | a line of help (Korean) for whatever the mouse is over |
 | Themes, size | Sakura (the default) or Dark, UI scale 75 / 100 / 125 / 150 / 200 %, from the gear button; remembered per computer |
 
@@ -66,7 +103,8 @@ Knobs: drag, mouse wheel, double-click = default, Ctrl-drag (Cmd on a Mac) = fin
 number under a knob: double-click to type (`3.5` or `3,5`; Enter = apply, Esc = cancel; something that is not a
 number changes nothing).
 Frequency selectors: click a number, click the knob for the next position (Shift = previous; every click
-counts, however quick), drag, or wheel (one position per notch, or per swipe on a trackpad).
+counts, however quick), drag, or wheel (one position per notch, or per swipe on a trackpad). In the Simple view they are
+a row of buttons: click one, drag along the row, or wheel.
 
 ## How it works
 
@@ -153,7 +191,7 @@ M26c). TUBE is off from the first sample also when a host loads the session afte
 any audio (`KannaUiShot`). A new instance starts with TUBE on. Since 1.1, sessions saved with 1.0 open with
 every BOOST at 0 dB. The nine parameters of 1.0, then the three boosts of 1.1, then TUBE keep their IDs, ranges
 and order, also in an Audio Unit's list, so automation recorded with 1.0 or 1.1 stays where it was. The window
-is 1176 × 544 at 100 % as in 1.1 (1080 × 500 in 1.0); the UI scale setting is kept.
+is 1176 × 544 at 100 % in both views, as in 1.1 (1080 × 500 in 1.0); the UI scale setting is kept.
 
 Things to know: the ratio is the same at any level (down to −80 dBFS of removed signal), unlike hardware
 whose distortion grows with level. On a stereo track the louder channel sets it for both: with the same signal on
@@ -193,8 +231,9 @@ model of the stage, the tone's own level, DC (also with DC in), aliasing, latenc
 Bypass, HARMONICS, the cuts' harmonics with it on, 32 / 64 bit, block sizes, stereo, silence and NaN input; the
 sessions saved by 1.0.0 and 1.1.0 open with TUBE off (M26b, M26c); the speed (M16) with TUBE on and off, each
 measured three times and judged by the best. CI runs it on macOS (VST3 and AU) and on Windows (VST3), plus
-`auval` and the UI test (`KannaUiShot`, which also checks at every UI scale that nothing on the panel is clipped
-or lies on top of something else, and the TUBE lever, its lamp, its Undo and the state rules).
+`auval` and the UI test (`KannaUiShot`, which also checks, in both views and at every UI scale, that nothing on the
+panel is clipped or lies on top of something else, measures the size and the contrast of every text in both themes,
+and tests the switch between the views, the TUBE lever, its lamp, its Undo and the state rules).
 Through the Audio Unit the 64-bit renders and the saved 1.0.0 and 1.1.0 sessions (VST3 states) are left out
 (JUCE's Audio Unit hosting, which `KannaHost` uses, has no 64-bit processing), and the parameter names are
 compared as three groups: the nine of 1.0 first, then the three boosts, TUBE last, each group in any order (an
@@ -249,6 +288,20 @@ Fixed:
 
 Changed: the version in the gear button's menu. The manuals say what stereo does to the harmonics of the cuts. The
 sound is that of 1.2.0: all 1431 renders of 1.2.0's test suite are identical byte for byte (compared on Windows).
+
+## Changes in 1.3.0
+
+- **Simple view**: the controls one needs, large, each with a few words on what it does. `Simple | Full`, left of the
+  gear, switches; a computer that has not chosen yet starts with Simple, also after an update from 1.2.1. Full has every
+  control where it was, `Full (3)` counts what is set there and not visible in Simple.
+- Easier to read: no text under 17 px at 100 % (15 before); text at 4.5 : 1 or more against its background in both
+  themes (measured: at least 5.3 : 1 in Sakura and 8.3 : 1 in Dark, 4.4 and 6.7 before), greyed-out buttons at 3 : 1 or
+  more (3.4 and 4.3, before 2.4 and 2.8); lamps, levers and the chosen frequency stand out more.
+- Fixed: a settings file whose UI scale is not a number opened the window at 75 %, or not at all (0 × 0 pixels for
+  `nan`); it opens at 100 % now. On Windows a read-only settings file froze the window for a second at every choice of a
+  theme or a scale.
+- The sound is that of 1.2.1: nothing in the signal path, the parameters or the saved state was changed, and all 1443
+  renders of the test suite are identical byte for byte (compared on Windows).
 
 ## Build
 
