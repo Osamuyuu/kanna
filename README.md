@@ -296,7 +296,8 @@ sound is that of 1.2.0: all 1431 renders of 1.2.0's test suite are identical byt
   control where it was, `Full (3)` counts what is set there and not visible in Simple.
 - Easier to read: no text under 17 px at 100 % (15 before); text at 4.5 : 1 or more against its background in both
   themes (measured: at least 5.3 : 1 in Sakura and 8.3 : 1 in Dark, 4.4 and 6.7 before), greyed-out buttons at 3 : 1 or
-  more (3.4 and 4.3, before 2.4 and 2.8); lamps, levers and the chosen frequency stand out more.
+  more (3.4 and 4.3, before 2.4 and 2.8); lamps, levers, the chosen frequency and, in Sakura, the frame around a value
+  being typed stand out more.
 - Fixed: a settings file whose UI scale is not a number opened the window at 75 %, or not at all (0 × 0 pixels for
   `nan`); it opens at 100 % now. On Windows a read-only settings file froze the window for a second at every choice of a
   theme or a scale.
