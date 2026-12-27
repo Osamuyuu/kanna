@@ -5,6 +5,19 @@
 namespace kanna
 {
 
+namespace
+{
+    float fontStretch = 1.0f;
+}
+
+void setFontStretchForTesting (float stretch) { fontStretch = stretch; }
+
+juce::Font uiFont (float height, bool bold)
+{
+    const juce::Font f (juce::FontOptions (uiTypefaceName(), height, bold ? juce::Font::bold : juce::Font::plain));
+    return fontStretch == 1.0f ? f : f.withHorizontalScale (fontStretch);
+}
+
 KannaLookAndFeel::KannaLookAndFeel()
 {
     setDefaultSansSerifTypefaceName (uiTypefaceName());

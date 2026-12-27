@@ -36,15 +36,7 @@ MainView::MainView (KannaAudioProcessor& p)
     // an edit without a mouse click around it (typed value, wheel) is framed by these
     hooks.begin = [this] { proc.beginUserAction(); };
     hooks.end = [this] { refreshUndoButtons(); };
-    hooks.wheel = [this] (juce::Component* c)
-    {
-        if (c != wheelTarget || proc.getUserActionCount() != wheelAction)
-        {
-            proc.beginUserAction();
-            wheelTarget = c;
-            wheelAction = proc.getUserActionCount();
-        }
-    };
+    hooks.wheel = [this] (juce::Component* c) { proc.beginWheelAction (c); };
 
     for (int b = 0; b < kNumBands; ++b)
     {
@@ -190,12 +182,15 @@ void MainView::applyView()
         layoutSimple();
     simpleButton.setToggleState (! full, juce::dontSendNotification);
     fullButton.setToggleState (full, juce::dontSendNotification);
+    refreshHiddenCount();
     plate = {};
     repaint();
 }
 
 void MainView::layoutFull()
 {
+    zones.clear();
+    auto zone = [this] (juce::Component& c, float left, float top, float right, float bottom) { zones.push_back ({ { left, top, right - left, bottom - top }, &c }); };
     for (int b = 0; b < kNumBands; ++b)
     {
         auto& m = module (b);
@@ -211,6 +206,11 @@ void MainView::layoutFull()
         m.boost.setBounds (box (cx + geo::kBoostDx - 35.0f, geo::kBoostY - 35.0f, 70.0f, 70.0f));
         m.boostValue.setFont (uiFont (geo::kSmallValueFont, true));
         m.boostValue.setBounds (box (cx + geo::kBoostDx - geo::kSmallValueWidth * 0.5f, geo::kBoostValueTop, geo::kSmallValueWidth, geo::kSmallValueHeight));
+
+        const float half = 0.5f * geo::kModuleWidth, rowTop = geo::kSelectorY - 68.0f;
+        zone (m.cut, cx - half, geo::kNameTop, cx + half, rowTop);
+        zone (m.selector, cx - half, rowTop, cx + 8.0f, geo::kCaptionTop + geo::kCaptionHeight);
+        zone (m.boost, cx + 8.0f, rowTop, cx + half, geo::kBoostCaptionTop + geo::kCaptionHeight);
     }
     const auto face = juce::Rectangle<float> (geo::kMeterX, geo::kMeterY, geo::kMeterW, geo::kMeterH).reduced (4.0f);
     meter.setPivot ({ geo::kPivotX, geo::kPivotY }, 1.0f);
@@ -225,11 +225,22 @@ void MainView::layoutFull()
     lever.setScale (1.0f);
     lever.setBounds (box (geo::kLeverX - 30.0f, geo::kLeverY - 26.0f, 84.0f, 52.0f));
     tubeLever.setBounds (box (geo::kTubeLeverX - 30.0f, geo::kLeverY - 26.0f, 84.0f, 52.0f));
+
+    const float between = 0.5f * (geo::kHarmX + geo::kOutputX), captionBottom = geo::kSmallCaptionTop + geo::kSmallCaptionHeight;
+    const float meterBottom = geo::kMeterY + geo::kMeterH, leverBottom = geo::kLeverY + 26.0f;
+    zone (meter, geo::kMeterX, geo::kMeterY, geo::kMeterX + geo::kMeterW, meterBottom);
+    zone (harmKnob, geo::kMeterLeft, meterBottom, between, captionBottom);
+    zone (outputKnob, between, meterBottom, geo::kMeterRight, captionBottom);
+    zone (tubeLever, geo::kMeterLeft, geo::kLeverY - 26.0f, between, leverBottom);
+    zone (lever, between, geo::kLeverY - 26.0f, geo::kMeterRight, leverBottom);
 }
 
 void MainView::layoutSimple()
 {
     namespace at = geo::simple;
+    zones.clear();
+    auto zone = [this] (juce::Component& c, float left, float top, float right, float bottom) { zones.push_back ({ { left, top, right - left, bottom - top }, &c }); };
+    const float bottom = at::kRowCaptionTop + at::kCaptionHeight;
     auto around = [] (float x, float y, float w, float h) { return box (x - 0.5f * w, y - 0.5f * h, w, h); };
     for (int b = 0; b < kNumBands; ++b)
     {
@@ -243,6 +254,10 @@ void MainView::layoutSimple()
         m.value.setFont (uiFont (at::kValueFont, true));
         m.value.setBounds (box (cx - 0.5f * at::kValueWidth, at::kValueTop, at::kValueWidth, at::kValueHeight));
         m.selector.setBounds (box (cx - 0.5f * at::kRowWidth, at::kRowTop, at::kRowWidth, at::kRowHeight));
+
+        const float half = 0.5f * at::kModuleWidth, rowTop = at::kRowTop - 8.0f;
+        zone (m.cut, cx - half, at::kNameTop, cx + half, rowTop);
+        zone (m.selector, cx - half, rowTop, cx + half, bottom);
     }
     const juce::Point<float> corner (at::kMeterX, at::kMeterY);
     meter.setPivot (corner + juce::Point<float> (geo::kPivotX - geo::kMeterX, geo::kPivotY - geo::kMeterY) * at::kMeterScale, at::kMeterScale);
@@ -256,6 +271,11 @@ void MainView::layoutSimple()
     const float s = at::kLeverScale, leverX = at::kLeverPairX - 0.5f * LeverSwitch::kLampDx * s;
     lever.setScale (s);
     lever.setBounds (box (leverX - 30.0f * s, at::kLeverY - 26.0f * s, 84.0f * s, 52.0f * s));
+
+    const float between = 0.5f * (at::kOutputX + at::kLeverPairX) - 3.0f, meterBottom = at::kMeterCaptionTop + at::kCaptionHeight;
+    zone (meter, at::kMeterLeft, at::kMeterY, geo::kMeterRight, meterBottom);
+    zone (outputKnob, at::kMeterLeft, meterBottom, between, bottom);
+    zone (lever, between, meterBottom, geo::kMeterRight, bottom);
 }
 
 void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -283,7 +303,11 @@ void MainView::applyTheme()
 }
 
 // Every click anywhere in the editor is one undo step (JUCE calls these after the control's own handlers).
-void MainView::mouseDown (const juce::MouseEvent&) { proc.beginUserAction(); }
+void MainView::mouseDown (const juce::MouseEvent& e)
+{
+    if (! isOtherButton (e))
+        proc.beginUserAction();
+}
 void MainView::mouseUp (const juce::MouseEvent&) { refreshUndoButtons(); }
 // a double-click (reset to default) arrives after the second mouse-up
 void MainView::mouseDoubleClick (const juce::MouseEvent&) { refreshUndoButtons(); }
@@ -306,8 +330,13 @@ juce::PopupMenu MainView::createSettingsMenu()
     m.addSeparator();
     m.addSectionHeader ("UI Scale");
     for (int i = 0; i < (int) std::size (kScales); ++i)
-        m.addItem (kMenuScaleBase + i, juce::String (juce::roundToInt (kScales[i] * 100.0f)) + " %", true,
-                   std::abs (theme->getScale() - kScales[i]) < 0.01f);
+    {
+        const bool chosen = std::abs (theme->getScale() - kScales[i]) < 0.01f;
+        auto text = juce::String (juce::roundToInt (kScales[i] * 100.0f)) + " %";
+        if (chosen && shownScale < kScales[i] - 0.01f)      // larger than the screen
+            text << " (here " << juce::String (shownScale * 100.0f, 1).upToFirstOccurrenceOf (".0", false, false) << " %: the screen is too small)";
+        m.addItem (kMenuScaleBase + i, text, true, chosen);
+    }
     m.addSeparator();
     m.addItem (kMenuVersion, versionLabel.getText(), false);
     return m;
@@ -318,7 +347,11 @@ void MainView::settingsMenuChosen (int r)
     if (r == kMenuThemeSakura)      theme->setTheme (ThemeId::Sakura);
     else if (r == kMenuThemeDark)   theme->setTheme (ThemeId::Dark);
     else if (r >= kMenuScaleBase && r < kMenuScaleBase + (int) std::size (kScales))
+    {
         theme->setScale (kScales[r - kMenuScaleBase]);
+        if (onScaleChanged)
+            onScaleChanged (theme->getScale());         // the same one chosen again, on another screen: fitted to that
+    }
 }
 
 // Something only the Full view shows must not change the sound unseen: the switch counts it, its hint lists it.
@@ -348,7 +381,7 @@ juce::StringArray MainView::hiddenSettings() const
 
 void MainView::refreshHiddenCount()
 {
-    const int n = hiddenSettings().size();
+    const int n = shownView == ViewId::Simple ? hiddenSettings().size() : 0;        // (the Full view shows them itself)
     fullButton.setButtonText (n > 0 ? "Full (" + juce::String (n) + ")" : juce::String ("Full"));
 }
 
@@ -380,7 +413,7 @@ juce::String MainView::hintFor (juce::Component* c) const
             return text + juce::String (db, 1) + " dB (" + juce::String (pct, pct < 10.0f ? 2 : 1) + " %)";
         }
         const auto& props = x->getProperties();
-        if (x == &fullButton)
+        if (x == &fullButton && shownView == ViewId::Simple)
             if (const auto hidden = hiddenSettings(); ! hidden.isEmpty())
                 return ko (u8"Full에서 바꾼 설정 ") + juce::String (hidden.size()) + ko (u8"개: ") + hidden.joinIntoString (", ");
         if (shownView == ViewId::Simple && props.contains ("rowHint"))
@@ -391,17 +424,32 @@ juce::String MainView::hintFor (juce::Component* c) const
     return defaultHint (shownView);
 }
 
-void MainView::timerCallback()
+juce::Component* MainView::controlAt (juce::Point<float> p) const
+{
+    for (const auto& [area, control] : zones)
+        if (area.contains (p))
+            return control;
+    return nullptr;
+}
+
+void MainView::timerCallback() { tick (juce::Time::getMillisecondCounterHiRes()); }
+
+void MainView::tick (double now)
 {
     // audio arrives in bursts: move the displays only on new blocks, keep them between bursts,
     // let them fall once nothing has arrived for a while
-    const double now = juce::Time::getMillisecondCounterHiRes();
     const auto blocks = proc.blockCount.load();
     const bool fresh = blocks != lastBlocks;
     lastBlocks = blocks;
     if (fresh)
+    {
+        // longer than the pause between two bursts (blocks of 16384 samples come every 340 ms), as long as they come; a
+        // pause of seconds was a stop
+        const double gap = now - lastFreshMs;
+        holdMs = gap < kLongestHoldMs ? juce::jlimit (kHoldMs, kLongestHoldMs, juce::jmax (1.5 * gap, 0.9 * holdMs)) : kHoldMs;
         lastFreshMs = now;
-    const bool stale = now - lastFreshMs >= 250.0;
+    }
+    const bool stale = now - lastFreshMs >= holdMs;
     const float dt = lastTickMs > 0.0 ? (float) juce::jlimit (0.0, 0.5, (now - lastTickMs) / 1000.0) : 0.0f;
     lastTickMs = now;
 
@@ -428,7 +476,7 @@ void MainView::timerCallback()
     refreshUndoButtons();
     refreshHiddenCount();
     auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
-    hintLabel.setText (hintFor (under != nullptr && (under == this || isParentOf (under)) ? under : nullptr), juce::dontSendNotification);
+    hintLabel.setText (hintFor (under == this ? controlAt (pointer) : under != nullptr && isParentOf (under) ? under : nullptr), juce::dontSendNotification);
 }
 
 void MainView::paint (juce::Graphics& g)
@@ -450,6 +498,24 @@ void MainView::paint (juce::Graphics& g)
 }
 
 //==============================================================================
+namespace
+{
+    std::optional<juce::Rectangle<int>> testArea;
+
+    /** What the taskbar leaves of the screen: of the one the window is on, or, before it is shown, the one with the mouse. */
+    juce::Rectangle<int> workAreaFor (const juce::Component& window)
+    {
+        if (testArea)
+            return *testArea;
+        const auto& displays = juce::Desktop::getInstance().getDisplays();
+        const auto* d = window.getPeer() != nullptr ? displays.getDisplayForRect (window.getScreenBounds())
+                                                    : displays.getDisplayForPoint (juce::Desktop::getMousePosition());
+        return d != nullptr ? d->userArea : juce::Rectangle<int>();
+    }
+
+    constexpr int kTitleBar = 80;       // of the host's window around this one: title, buttons
+}
+
 KannaAudioProcessorEditor::KannaAudioProcessorEditor (KannaAudioProcessor& p)
     : AudioProcessorEditor (p), view (p)
 {
@@ -466,9 +532,20 @@ KannaAudioProcessorEditor::~KannaAudioProcessorEditor()
     setLookAndFeel (nullptr);
 }
 
+void KannaAudioProcessorEditor::setScreenAreaForTesting (juce::Rectangle<int> area) { testArea = area; }
+
+float KannaAudioProcessorEditor::scaleThatFits (float chosen, juce::Rectangle<int> area) noexcept
+{
+    static_assert (geo::kWidth % 8 == 0 && geo::kHeight % 8 == 0, "whole pixels at every step of 1/8");
+    const float fits = juce::jmin ((float) area.getWidth() / (float) geo::kWidth, (float) (area.getHeight() - kTitleBar) / (float) geo::kHeight);
+    return area.isEmpty() || chosen <= fits ? chosen : juce::jmax (0.5f, std::floor (8.0f * fits) / 8.0f);
+}
+
+// (the choice itself stays as it is saved: on a larger screen it counts again)
 void KannaAudioProcessorEditor::applyScale (float s)
 {
-    scale = juce::jlimit (0.75f, 2.0f, s);
+    scale = scaleThatFits (juce::jlimit (0.75f, 2.0f, s), workAreaFor (*this));
+    view.setShownScale (scale);
     view.setTransform (juce::AffineTransform::scale (scale));
     setSize (juce::roundToInt ((float) geo::kWidth * scale), juce::roundToInt ((float) geo::kHeight * scale));
     view.setBounds (0, 0, geo::kWidth, geo::kHeight);

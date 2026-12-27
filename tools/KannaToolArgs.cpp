@@ -30,3 +30,18 @@ std::vector<std::string> kannaToolArguments()
     }
     return out;
 }
+
+// KannaUiShot: a file held open so that nobody else can open it, as a backup or a virus scanner may do for a moment.
+void* kannaLockFile (const char* utf8Path)
+{
+    std::vector<wchar_t> path ((size_t) MultiByteToWideChar (CP_UTF8, 0, utf8Path, -1, nullptr, 0) + 1);
+    MultiByteToWideChar (CP_UTF8, 0, utf8Path, -1, path.data(), (int) path.size());
+    const HANDLE file = CreateFileW (path.data(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    return file == INVALID_HANDLE_VALUE ? nullptr : file;
+}
+
+void kannaUnlockFile (void* file)
+{
+    if (file != nullptr)
+        CloseHandle (file);
+}

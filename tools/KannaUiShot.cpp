@@ -6,6 +6,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <array>
 #include <cmath>
 #include <functional>
 #include <iostream>
@@ -25,6 +26,8 @@ static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
 
 #if JUCE_WINDOWS
 std::vector<std::string> kannaToolArguments();   // tools/KannaToolArgs.cpp: the command line as UTF-8 (main()'s argv is in the system code page)
+void* kannaLockFile (const char* utf8Path);      // ... and a file held so that nobody else can open it
+void kannaUnlockFile (void*);
 #endif
 
 // the processor's clock in the reset() tests below: they move it on themselves
@@ -180,6 +183,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                               .getChildFile ("KannaUiShot_" + String::toHexString (Random::getSystemRandom().nextInt64()));
     testRoot.createDirectory();
     ThemeManager::setSettingsFileForTesting (testRoot.getChildFile ("Kanna.settings"));
+    // the screen of the machine that runs this test must not decide how large the windows are
+    KannaAudioProcessorEditor::setScreenAreaForTesting ({ 0, 0, 10000, 10000 });
 
     const double sr = 48000.0;
     const int block = 512;
@@ -1929,6 +1934,14 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         setP (pid::bypass, 1.0f);
         shows ("... with IN down as well (that lever is in the Simple view)", "Full (5)",
                ko (u8"LOW BOOST +6.0 dB, MID BOOST +6.0 dB, HIGH BOOST +6.0 dB, HARMONICS 199.9 %, TUBE 꺼짐"));
+        // the Full view shows them itself: no number there (and at once, without waiting for the timer)
+        press (view->fullButton);
+        check1 ("V3 the Full view itself: the button reads Full (" + view->fullButton.getButtonText() + "), its hint has no list",
+                view->fullButton.getButtonText() == "Full" && view->hintFor (&view->fullButton) == plain);
+        view->runTimerNow();
+        check1 ("V3 ... also after the timer", view->fullButton.getButtonText() == "Full");
+        press (view->simpleButton);
+        check1 ("V3 ... back in Simple: " + view->fullButton.getButtonText(), view->fullButton.getButtonText() == "Full (5)" && view->hintFor (&view->fullButton) != plain);
         allToDefault();
         shows ("back at the defaults", "Full", {});
     }
@@ -2167,6 +2180,460 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         edOwner.reset();
         reopen();
         check1 ("V7 the window closed right after a switch: it opens as chosen last, no gesture left open", view->getShownView() == ViewId::Full && gestures.begins - b0 == gestures.ends - e0);
+    }
+
+    // ================================================================ W what the window of 1.2.1 got wrong (each of these failed before it was mended)
+    // ---------------------------------------------------------------- W1 a rest of 0.7 s ends a run of wheel steps; the fine wheel; the displays between
+    // bursts of audio. In a window of its own, whose processor and displays go by the test's clocks
+    {
+        auto p2 = std::make_unique<KannaAudioProcessor>();
+        testNowMs = 5000000;
+        p2->setClockForTesting (&testClock);
+        const int longBlock = 16384;
+        p2->setPlayConfigDetails (2, 2, sr, longBlock);
+        p2->prepareToPlay (sr, longBlock);
+        std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditor());
+        auto& v2 = dynamic_cast<KannaAudioProcessorEditor*> (e2.get())->getView();
+        for (int b = 0; b < kNumBands; ++b)
+            v2.module (b).selector.setAnimationForTesting (false);
+        auto value2 = [&] (const String& id) { auto* p = p2->apvts.getParameter (id); return p->convertFrom0to1 (p->getValue()); };
+        auto set2 = [&] (const String& id, float v) { auto* p = p2->apvts.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
+        auto later = [&] (int ms) { testNowMs += (uint32) ms; clock += ms; };
+        struct W { Component& c; String id, name; float start, step; };
+        for (const auto& w : { W { v2.low.cut, pid::lowCut, "LOW CUT", 0.0f, notch }, W { v2.high.boost, pid::highBoost, "HIGH BOOST", 0.0f, notch },
+                               W { v2.outputKnob, pid::output, "OUTPUT", 0.0f, -notch }, W { v2.mid.selector, pid::midFreq, "MID's selector", 0.0f, notch } })
+        {
+            set2 (w.id, w.start);
+            later (5000);
+            wheelRaw (w.c, w.step);
+            const bool one = w.id == pid::midFreq;          // (three positions: one step before the rest, one after)
+            for (int gap : { 300, 699 })
+                if (! one)
+                {
+                    later (gap);
+                    wheelRaw (w.c, w.step);
+                }
+            const float first = value2 (w.id);
+            later (700);
+            wheelRaw (w.c, w.step);
+            later (one ? 0 : 100);
+            if (! one)
+                wheelRaw (w.c, w.step);
+            const float second = value2 (w.id);
+            v2.undoButton.onClick();
+            check ("W1 " + w.name + ": wheel steps, 0.7 s of rest, more of them; Undo = back to the rest", value2 (w.id), first, 0.001f);
+            v2.undoButton.onClick();
+            check ("W1 ... Undo again = back to the start", value2 (w.id), w.start, 0.001f);
+            v2.redoButton.onClick();
+            v2.redoButton.onClick();
+            check1 ("W1 ... Redo twice = both runs (" + String (first, 2) + ", " + String (second, 2) + ")", value2 (w.id) == second && std::abs (second - first) > 0.05f
+                                                                                                                 && std::abs (first - w.start) > 0.05f);
+        }
+
+        // a notch in one message, or in the many small ones of a touchpad or a fine wheel: the same way
+        struct F { PointerKnob& k; String id; float from; };
+        for (const auto& f : { F { v2.low.cut, pid::lowCut, 0.0f }, F { v2.mid.cut, pid::midCut, 8.0f }, F { v2.low.boost, pid::lowBoost, 0.0f },
+                               F { v2.harmKnob, pid::harm, 100.0f }, F { v2.outputKnob, pid::output, -6.0f } })
+        {
+            const float interval = f.id == pid::harm ? 0.1f : 0.01f;
+            float got[4] = {};
+            const int parts[4] = { 1, 8, 40, 120 };
+            for (int k = 0; k < 4; ++k)
+            {
+                set2 (f.id, f.from);
+                later (5000);
+                for (int j = 0; j < parts[k]; ++j)
+                {
+                    later (15);
+                    wheelRaw (f.k, 0.5f * 120.0f / 256.0f / (float) parts[k], k > 1);
+                }
+                got[k] = value2 (f.id);
+            }
+            say ("    " + f.id + " from " + String (f.from, 1) + ", one wheel notch in 1 / 8 / 40 / 120 messages: " + String (got[0], 2) + " / " + String (got[1], 2)
+                 + " / " + String (got[2], 2) + " / " + String (got[3], 2));
+            check1 ("W5 " + f.id + ": a wheel notch in many small messages goes as far as in one", got[0] > f.from + 2.0f * interval
+                        && std::abs (got[1] - got[0]) <= 1.01f * interval && std::abs (got[2] - got[0]) <= 1.01f * interval && std::abs (got[3] - got[0]) <= 1.01f * interval);
+            for (int j = 0; j < 120; ++j)
+            {
+                later (1);
+                wheelRaw (f.k, -0.5f / 256.0f, true);
+            }
+            check ("W5 " + f.id + ": ... and as far back", value2 (f.id), f.from, 1.01f * interval);
+        }
+
+        // displays: blocks of 16384 samples (341 ms at 48 kHz), a steady tone, the window's tick every 33 ms
+        {
+            for (auto* p : p2->getParameters())
+                p->setValueNotifyingHost (p->getDefaultValue());
+            set2 (pid::midFreq, 1.0f);
+            set2 (pid::midCut, 6.0f);
+            double now = 1.0e7, nextBlock = now;
+            int64 pos = 0;
+            auto run = [&] (double ms, int size)            // size 0: no audio; returns the lowest and the highest angle of the needle, and of MID's lamp
+            {
+                float lo = 1.0e9f, hi = -1.0e9f, dim = 1.0e9f, bright = -1.0e9f;
+                AudioBuffer<float> buf (2, jmax (1, size));
+                MidiBuffer midi;
+                for (const double end = now + ms; now < end; now += 1000.0 / 30.0)
+                {
+                    if (size == 0)
+                        nextBlock = now;
+                    for (; size > 0 && nextBlock <= now; nextBlock += 1000.0 * size / sr)
+                    {
+                        for (int i = 0; i < size; ++i, ++pos)
+                            for (int c = 0; c < 2; ++c)
+                                buf.setSample (c, i, 0.25f * (float) std::sin (2.0 * MathConstants<double>::pi * 700.0 * (double) pos / sr));
+                        p2->processBlock (buf, midi);
+                    }
+                    v2.tick (now);
+                    lo = jmin (lo, v2.meter.getAngleDeg());
+                    hi = jmax (hi, v2.meter.getAngleDeg());
+                    dim = jmin (dim, v2.mid.lamp.getBrightness());
+                    bright = jmax (bright, v2.mid.lamp.getBrightness());
+                }
+                return std::array<float, 4> { lo, hi, dim, bright };
+            };
+            run (4000.0, longBlock);
+            const auto steady = run (6000.0, longBlock);
+            check1 ("K3 a steady tone in blocks 341 ms apart: the needle stands still (" + String (steady[0], 1) + " to " + String (steady[1], 1) + " deg)",
+                    steady[1] - steady[0] <= 1.0f && steady[0] > geo::kNeedleMinDeg + 10.0f);
+            check1 ("K3 ... and so does the lamp (" + String (steady[2], 2) + " to " + String (steady[3], 2) + ")", steady[3] - steady[2] <= 0.03f && steady[2] > 0.2f);
+            run (3000.0, 0);
+            check ("K3 ... the audio stops: at rest within 3 s", v2.meter.getAngleDeg(), geo::kNeedleMinDeg, 0.01f);
+            run (3000.0, 512);
+            check1 ("K3 blocks of 512: the needle is up", v2.meter.getAngleDeg() > geo::kNeedleMinDeg + 10.0f);
+            run (1000.0, 0);
+            check ("K3 ... the audio stops: at rest within 1 s, as before", v2.meter.getAngleDeg(), geo::kNeedleMinDeg, 0.01f);
+            run (10000.0, 0);
+            run (300.0, 512);
+            run (1200.0, 0);
+            check ("K3 a stop of 10 s is no gap between two blocks: 0.3 s of audio, at rest within 1.2 s", v2.meter.getAngleDeg(), geo::kNeedleMinDeg, 0.01f);
+        }
+    }
+
+    // ---------------------------------------------------------------- W2 the digits and signs of a Korean or Japanese keyboard in every value box
+    {
+        allToDefault();
+        struct T { ValueBox& box; String id; const char* text; float want; };
+        for (const auto& t : { T { view->low.value, pid::lowCut, u8"\uff13.\uff15", 3.5f }, T { view->mid.value, pid::midCut, u8"\uff14", 4.0f },
+                               T { view->high.value, pid::highCut, u8"\uff11\uff12 dB", 12.0f }, T { view->low.boostValue, pid::lowBoost, u8"\uff0b\uff12", 2.0f },
+                               T { view->mid.boostValue, pid::midBoost, u8"\uff11\uff0c\uff15", 1.5f }, T { view->high.boostValue, pid::highBoost, u8"\uff16", 6.0f },
+                               T { view->harmValue, pid::harm, u8"\uff15\uff10\uff05", 50.0f }, T { view->outputValue, pid::output, u8"\uff0d\uff13", -3.0f } })
+        {
+            typeInto (t.box, ko (t.text));
+            check ("W2 full-width \"" + ko (t.text) + "\" typed for " + t.id, get (t.id), t.want, 0.001f);
+        }
+        allToDefault();
+    }
+
+    // ---------------------------------------------------------------- W3 the right and the middle button change nothing; W4 nor does the wheel during a drag
+    {
+        const bool wasFull = view->getShownView() == ViewId::Full;
+        press (view->fullButton);
+        allToDefault();
+        Stage stage;
+        stage.setSize (ed->getWidth(), ed->getHeight());
+        stage.addAndMakeVisible (*ed);
+        stage.setVisible (true);
+        stage.addToDesktop (0);
+        if (auto* peer = dynamic_cast<FakePeer*> (stage.getPeer()))
+        {
+            const auto type = MouseInputSource::InputSourceType::mouse;
+            auto send = [&] (Component& c, Point<float> p, ModifierKeys mods, int msLater = 1)
+            {
+                clock += msLater;
+                peer->handleMouseEvent (type, stage.getLocalPoint (&c, p), mods, MouseInputSource::defaultPressure, MouseInputSource::defaultOrientation, clock);
+            };
+            int menus = 0;
+            const auto openMenu = view->gearButton.onClick;
+            view->gearButton.onClick = [&] { ++menus; };         // (a real menu would open on the screen)
+            auto all = [&]
+            {
+                MemoryBlock mb;
+                proc->getStateInformation (mb);
+                return mb.toBase64Encoding() + viewName (view->getShownView()) + String (menus) + "/" + String (gestures.begins) + "/" + String (gestures.ends);
+            };
+            StringArray reacted;
+            // a click, a double-click and a drag with that button
+            auto touch = [&] (const String& name, ModifierKeys button, Component& c, Point<float> at, Point<float> by)
+            {
+                const auto before = all();
+                for (int rest : { 2000, 2000, 40 })
+                {
+                    send (c, at, {}, rest);
+                    send (c, at, button);
+                    send (c, at, {});
+                }
+                send (c, at, {}, 2000);
+                send (c, at, button);
+                for (int k = 1; k <= 8; ++k)
+                    send (c, at + by * ((float) k / 8.0f), button);
+                send (c, at + by, {});
+                if (all() != before)
+                    reacted.add (name);
+            };
+            auto touchAll = [&] (ModifierKeys button)
+            {
+                reacted.clear();
+                press (view->fullButton);
+                allToDefault();
+                typeInto (view->mid.value, "4");         // both Undo and Redo have something to do
+                typeInto (view->mid.value, "5");
+                press (view->undoButton);
+                const Point<float> up (0.0f, -40.0f);
+                touch ("Undo", button, view->undoButton, centreOf (view->undoButton), {});
+                touch ("Redo", button, view->redoButton, centreOf (view->redoButton), {});
+                touch ("gear", button, view->gearButton, centreOf (view->gearButton), {});
+                touch ("CUT", button, view->low.cut, centreOf (view->low.cut), up);
+                touch ("BOOST", button, view->mid.boost, centreOf (view->mid.boost), up);
+                touch ("HARMONICS", button, view->harmKnob, centreOf (view->harmKnob), up);
+                touch ("OUTPUT", button, view->outputKnob, centreOf (view->outputKnob), up);
+                touch ("selector's knob", button, view->low.selector, view->low.selector.knobCentre(), up);
+                touch ("selector's number", button, view->mid.selector, view->mid.selector.numberCentre (2), {});
+                touch ("IN", button, view->lever, view->lever.leverCentre(), {});
+                touch ("TUBE", button, view->tubeLever, view->tubeLever.leverCentre(), {});
+                touch ("Simple", button, view->simpleButton, centreOf (view->simpleButton), {});
+                press (view->simpleButton);
+                touch ("row", button, view->mid.selector, view->mid.selector.numberCentre (1), { 60.0f, 0.0f });
+                touch ("Full", button, view->fullButton, centreOf (view->fullButton), {});
+                press (view->fullButton);
+                return reacted;
+            };
+            const auto byLeft = touchAll (left);
+            check ("W3 the left button: every one of these controls answers (" + byLeft.joinIntoString (", ") + ")", (float) byLeft.size(), 14.0f, 0.0f);
+            for (int button : { ModifierKeys::rightButtonModifier, ModifierKeys::middleButtonModifier })
+            {
+                const auto by = touchAll (ModifierKeys (button));
+                check1 ("W3 the " + String (button == ModifierKeys::rightButtonModifier ? "right" : "middle") + " button changes nothing ("
+                            + (by.isEmpty() ? String ("none answers") : by.joinIntoString (", ")) + ")", by.isEmpty());
+            }
+            // the right button pressed on top of the left one, and the left one let go first: the drag ends as one gesture
+            allToDefault();
+            const int b0 = gestures.begins, e0 = gestures.ends;
+            auto& k = view->low.cut;
+            const auto c = centreOf (k);
+            send (k, c, {}, 2000);
+            send (k, c, left);
+            send (k, c.translated (0.0f, -30.0f), left);
+            send (k, c.translated (0.0f, -40.0f), ModifierKeys (ModifierKeys::leftButtonModifier | ModifierKeys::rightButtonModifier));
+            send (k, c.translated (0.0f, -40.0f), ModifierKeys (ModifierKeys::rightButtonModifier));
+            send (k, c.translated (0.0f, -40.0f), {});
+            check1 ("W3 a drag with the right button pressed on the way and let go last: one gesture, begun and ended", get (pid::lowCut) > 0.3f && gestures.begins == b0 + 1
+                                                                                                                            && gestures.ends == e0 + 1);
+            view->gearButton.onClick = openMenu;
+            send (*view, { 600.0f, 60.0f }, {}, 2000);
+        }
+        stage.removeFromDesktop();
+        stage.removeChildComponent (ed);
+
+        auto dragWithWheel = [&] (Component& c, const String& id, Point<float> from, Point<float> by, bool wheel)
+        {
+            allToDefault();
+            proc->undoManager.clearUndoHistory();
+            const int b0 = gestures.begins, e0 = gestures.ends;
+            c.mouseDown (mk (c, from, from, 1, false, left));
+            view->mouseDown (mk (c, from, from, 1, false, left));
+            c.mouseDrag (mk (c, from + by, from, 1, true, left));
+            const float before = get (id);
+            const int open = gestures.begins - gestures.ends;
+            bool still = true;
+            for (int k = 0; wheel && k < 2; ++k)
+            {
+                MouseWheelDetails w;
+                w.deltaX = 0.0f;
+                w.deltaY = -notch;
+                w.isReversed = w.isSmooth = w.isInertial = false;
+                clock += 300;
+                c.mouseWheelMove (mk (c, from + by, from, 1, true, left), w);
+                still = still && get (id) == before && gestures.begins - gestures.ends == open;
+            }
+            c.mouseDrag (mk (c, from + by + Point<float> (0.0f, -1.0f), from, 1, true, left));
+            c.mouseUp (mk (c, from + by + Point<float> (0.0f, -1.0f), from, 1, true, left));
+            view->mouseUp (mk (c, from + by + Point<float> (0.0f, -1.0f), from, 1, true, left));
+            const float value = get (id);
+            const int begun = gestures.begins - b0, ended = gestures.ends - e0;
+            press (view->undoButton);
+            return std::make_tuple (value, still, begun == ended ? begun : -1, get (id));
+        };
+        for (auto v : { ViewId::Full, ViewId::Simple })
+        {
+            press (v == ViewId::Full ? view->fullButton : view->simpleButton);
+            auto& k = view->low.cut;
+            auto& s = view->mid.selector;
+            struct D { Component& c; String id, name; Point<float> from, by; };
+            for (const auto& d : { D { k, pid::lowCut, "LOW CUT", centreOf (k), { 0.0f, -40.0f } },
+                                   D { s, pid::midFreq, "MID's frequency", v == ViewId::Full ? s.knobCentre() : s.numberCentre (0),
+                                       v == ViewId::Full ? Point<float> (0.0f, -50.0f) : s.numberCentre (2) - s.numberCentre (0) } })
+            {
+                const auto [plain, plainStill, plainGestures, plainBack] = dragWithWheel (d.c, d.id, d.from, d.by, false);
+                const auto [value, still, count, back] = dragWithWheel (d.c, d.id, d.from, d.by, true);
+                check1 ("W4 " + String (viewName (v)) + ": the wheel turned while " + d.name + " is dragged does nothing (" + String (value, 2) + ", without it " + String (plain, 2) + ")",
+                        still && plainStill && value == plain && count == plainGestures && back == 0.0f && plainBack == 0.0f);
+            }
+        }
+        press (wasFull ? view->fullButton : view->simpleButton);
+        allToDefault();
+        proc->undoManager.clearUndoHistory();
+    }
+
+    // ---------------------------------------------------------------- W6 Ctrl, Cmd and Shift: each is the fine drag, on every knob
+    {
+        press (view->fullButton);
+        for (auto* k : { &view->low.cut, &view->high.boost, &view->harmKnob, &view->outputKnob })
+            for (const auto& [key, name] : { std::make_pair ((int) ModifierKeys::ctrlModifier, "Ctrl"), std::make_pair ((int) ModifierKeys::commandModifier, "Cmd"),
+                                             std::make_pair ((int) ModifierKeys::shiftModifier, "Shift") })
+            {
+                k->getParameter()->setValueNotifyingHost (0.25f);
+                settle();
+                const float from = (float) k->valueToProportionOfLength (k->getValue());
+                const auto c = centreOf (*k);
+                dragRaw (*k, c, c.translated (0.0f, -40.0f), ModifierKeys (ModifierKeys::leftButtonModifier | key));
+                check ("W6 " + k->getParameter()->getParameterID() + ": " + name + " + drag 40 px = a tenth of it", (float) k->valueToProportionOfLength (k->getValue()) - from,
+                       40.0f / 2500.0f, 0.002f);
+            }
+        allToDefault();
+    }
+
+    // ---------------------------------------------------------------- W7 a hint for everything, also for what is only engraved: names, captions, scales
+    {
+        for (auto v : { ViewId::Simple, ViewId::Full })
+        {
+            press (v == ViewId::Simple ? view->simpleButton : view->fullButton);
+            (void) snapshot (*ed);
+            const String none = MainView::defaultHint (v), where = "W7 " + String (viewName (v)) + ": ";
+            StringArray without;
+            int texts = 0;
+            for (const auto& r : engraveLog())
+                if (r.text != "KANNA" && r.text != "CUT EQUALIZER" && ! view->meter.getBounds().toFloat().contains (r.ink.getCentre()))
+                {
+                    ++texts;
+                    if (view->hintFor (view->controlAt (r.ink.getCentre())) == none)
+                        without.addIfNotAlreadyThere (r.text);
+                }
+            check1 (where + "a hint over every name, caption and number (" + String (texts) + " of them; without: " + without.joinIntoString (", ").substring (0, 120) + ")",
+                    without.isEmpty() && texts > (v == ViewId::Simple ? 45 : 80));
+            without.clear();
+            for (auto* c : view->getChildren())
+                if (c->isVisible() && c != &view->hintLabel && c != &view->versionLabel)
+                {
+                    bool mouse = false, below = false;
+                    c->getInterceptsMouseClicks (mouse, below);
+                    if (view->hintFor (mouse ? c : view->controlAt (c->getBounds().toFloat().getCentre())) == none)
+                        without.add (c->getName() + " at " + c->getPosition().toString());
+                }
+            check1 (where + "... and over every control, lamp and curve (without: " + without.joinIntoString (", ") + ")", without.isEmpty());
+            // the right one: each name and caption belongs to the control next to it
+            struct N { String text; int which; String starts; };       // which: the how-manieth from the left
+            const String cut (" CUT"), freq (ko (u8" 주파수"));
+            const auto names = v == ViewId::Simple
+                ? std::vector<N> { { "LOW", 0, "LOW" + cut }, { "MID", 0, "MID" + cut }, { "HIGH", 0, "HIGH" + cut }, { ko (u8"저음 깎기"), 0, "LOW" + cut },
+                                   { ko (u8"고음 깎기"), 0, "HIGH" + cut }, { ko (u8"깎을 주파수 (Hz)"), 0, "LOW" + freq }, { ko (u8"깎을 주파수 (Hz)"), 2, "HIGH" + freq },
+                                   { ko (u8"깎은 만큼 더해진 배음"), 0, "HARMONICS" }, { "OUTPUT", 0, "OUTPUT" }, { ko (u8"나가는 크기"), 0, "OUTPUT" }, { "IN", 0, "IN" },
+                                   { ko (u8"끄면 원음 그대로"), 0, "IN" }, { "-12", 0, "OUTPUT" }, { "+12", 0, "OUTPUT" } }
+                : std::vector<N> { { "LOW", 0, "LOW" + cut }, { "HIGH", 0, "HIGH" + cut }, { "CUT dB", 1, "MID" + cut }, { "BOOST dB", 0, "LOW BOOST" }, { "BOOST dB", 2, "HIGH BOOST" },
+                                   { "Hz", 0, "LOW" + freq }, { "Hz", 1, "MID" + freq }, { "SHELF", 0, "HIGH" + freq }, { "HARMONICS", 0, "HARMONICS" }, { "200", 0, "HARMONICS" },
+                                   { "OUTPUT", 0, "OUTPUT" }, { "-12", 0, "OUTPUT" }, { "TUBE", 0, "TUBE" }, { "IN", 0, "IN" } };
+            StringArray wrong;
+            for (const auto& n : names)
+            {
+                std::vector<Point<float>> found;
+                for (const auto& r : engraveLog())
+                    if (r.text == n.text && ! view->meter.getBounds().toFloat().contains (r.ink.getCentre()))
+                        found.push_back (r.ink.getCentre());
+                std::sort (found.begin(), found.end(), [] (Point<float> a, Point<float> b) { return a.x < b.x; });
+                const auto hint = n.which < (int) found.size() ? view->hintFor (view->controlAt (found[(size_t) n.which])) : String ("not there");
+                if (! hint.startsWith (n.starts))
+                    wrong.add (n.text + ": " + hint.substring (0, 24));
+            }
+            check1 (where + "... of the control they belong to (" + wrong.joinIntoString (" | ") + ")", wrong.isEmpty());
+        }
+
+        // the way JUCE delivers the mouse: resting on a caption, and on the same place after the view has changed under it
+        press (view->simpleButton);
+        Stage stage;
+        stage.setSize (ed->getWidth(), ed->getHeight());
+        stage.addAndMakeVisible (*ed);
+        stage.setVisible (true);
+        stage.addToDesktop (0);
+        if (auto* peer = dynamic_cast<FakePeer*> (stage.getPeer()))
+        {
+            auto moveTo = [&] (Point<float> p)
+            {
+                clock += 100;
+                peer->handleMouseEvent (MouseInputSource::InputSourceType::mouse, stage.getLocalPoint (view, p), {}, MouseInputSource::defaultPressure,
+                                        MouseInputSource::defaultOrientation, clock);
+                view->runTimerNow();
+                return view->hintLabel.getText();
+            };
+            const Point<float> onCaption (geo::simple::moduleCentre (Mid), geo::simple::kRowCaptionTop + 0.5f * geo::simple::kCaptionHeight);
+            const auto told = moveTo (onCaption);
+            check1 ("W7 real mouse on the caption under MID's buttons: the hint bar tells about them (" + told.substring (0, 10) + ")", told.startsWith (ko (u8"MID 주파수")));
+            check1 ("W7 real mouse on MID's knob: the knob's hint", moveTo (view->getLocalPoint (&view->mid.cut, centreOf (view->mid.cut))).startsWith ("MID CUT"));
+            check1 ("W7 real mouse on the panel's title: what the plug-in does", moveTo ({ 200.0f, 40.0f }) == MainView::defaultHint (ViewId::Simple));
+        }
+        stage.removeFromDesktop();
+        stage.removeChildComponent (ed);
+        press (view->fullButton);
+    }
+
+    // ---------------------------------------------------------------- W8 one failed read of the settings file changes nothing on the screen, and loses nothing
+    {
+        view->settingsMenuChosen (2);
+        view->settingsMenuChosen (12);
+        press (view->simpleButton);
+        settingsFile.replaceWithText ("<PROPERTIES><VALUE name=\"theme\" val=\"Da");        // half written
+        press (view->fullButton);
+        check1 ("W8 the settings file damaged while a window is open, then Full chosen: the window as it was, in the Full view",
+                view->getShownView() == ViewId::Full && currentTheme() == ThemeId::Dark && ed->getWidth() == 1470);
+        reopen();
+        check1 ("W8 ... and saved whole: the next window opens Dark, 125 %, Full (" + savedValue ("theme") + ", " + savedValue ("scale") + ", " + savedValue ("view") + ")",
+                view->getShownView() == ViewId::Full && currentTheme() == ThemeId::Dark && ed->getWidth() == 1470);
+       #if JUCE_WINDOWS
+        void* locked = kannaLockFile (settingsFile.getFullPathName().toRawUTF8());
+        reopen();
+        check1 ("W8 a window opened while another program holds the settings file: as the last one was, not Sakura at 100 %",
+                locked != nullptr && view->getShownView() == ViewId::Full && currentTheme() == ThemeId::Dark && ed->getWidth() == 1470);
+        kannaUnlockFile (locked);
+        reopen();
+        check1 ("W8 ... let go: the same", view->getShownView() == ViewId::Full && currentTheme() == ThemeId::Dark && ed->getWidth() == 1470);
+       #endif
+        view->settingsMenuChosen (1);
+        view->settingsMenuChosen (11);
+    }
+
+    // ---------------------------------------------------------------- W9 no window larger than the screen; the choice stays and counts again on a larger one
+    {
+        struct S { Rectangle<int> area; int menu; int w, h; const char* what; };
+        const Rectangle<int> large (0, 0, 10000, 10000);
+        for (const auto& s : { S { { 0, 0, 1920, 1040 }, 14, 1911, 884, "200 % on 1920 x 1040" }, S { { 0, 0, 1536, 824 }, 13, 1470, 680, "150 % on 1536 x 824 (a laptop at 125 %)" },
+                               S { { -1280, 0, 1280, 680 }, 14, 1176, 544, "200 % on 1280 x 680" }, S { { 0, 0, 1024, 600 }, 11, 882, 408, "100 % on 1024 x 600" },
+                               S { { 0, 0, 800, 600 }, 10, 735, 340, "75 % on 800 x 600" }, S { { 0, 0, 200, 100 }, 11, 588, 272, "100 % on 200 x 100" },
+                               S { { 0, 0, 1920, 1040 }, 12, 1470, 680, "125 % on 1920 x 1040: it fits" }, S { {}, 14, 2352, 1088, "200 %, the screen not known" } })
+        {
+            KannaAudioProcessorEditor::setScreenAreaForTesting (large);
+            view->settingsMenuChosen (s.menu);
+            const auto chosen = savedValue ("scale");
+            KannaAudioProcessorEditor::setScreenAreaForTesting (s.area);
+            reopen();
+            const auto whole = ed->getLocalArea (view, view->getLocalBounds());
+            check1 ("W9 " + String (s.what) + ": the window opens at " + String (ed->getWidth()) + " x " + String (ed->getHeight()) + ", all of the panel in it",
+                    ed->getWidth() == s.w && ed->getHeight() == s.h && whole == ed->getLocalBounds() && savedValue ("scale") == chosen);
+            KannaAudioProcessorEditor::setScreenAreaForTesting (large);
+            reopen();
+            check1 ("W9 ... on a larger screen as chosen", ed->getWidth() == roundToInt (1176.0f * kScales[s.menu - 10]));
+        }
+        KannaAudioProcessorEditor::setScreenAreaForTesting ({ 0, 0, 1920, 1040 });
+        view->settingsMenuChosen (14);
+        String ticked;
+        const auto menu = view->createSettingsMenu();
+        for (PopupMenu::MenuItemIterator it (menu); it.next();)
+            if (it.getItem().isTicked)
+                ticked = it.getItem().text;
+        check1 ("W9 200 % chosen on 1920 x 1040: the window grows to " + String (ed->getWidth()) + " x " + String (ed->getHeight()) + ", the menu says so (" + ticked + ")",
+                ed->getWidth() == 1911 && ed->getHeight() == 884 && ticked.startsWith ("200 %") && ticked.length() > 5);
+        KannaAudioProcessorEditor::setScreenAreaForTesting (large);
+        view->settingsMenuChosen (11);
+        check1 ("W9 100 % again", ed->getWidth() == 1176 && ed->getHeight() == 544);
     }
 
     // ---------------------------------------------------------------- V4 every text that is drawn, measured: how large it is, how well

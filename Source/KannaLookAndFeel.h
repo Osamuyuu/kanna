@@ -17,10 +17,10 @@ inline juce::String uiTypefaceName()
    #endif
 }
 
-inline juce::Font uiFont (float height, bool bold = false)
-{
-    return juce::Font (juce::FontOptions (uiTypefaceName(), height, bold ? juce::Font::bold : juce::Font::plain));
-}
+juce::Font uiFont (float height, bool bold = false);
+
+/** Tests only: draws every text this much wider (the UI test's stand-in for a wider system font). 1 = normal. */
+void setFontStretchForTesting (float stretch);
 
 /** Smallest text anywhere in the editor (logical points). */
 constexpr float kMinFontHeight = 17.0f;
