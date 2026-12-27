@@ -107,6 +107,9 @@ void PointerKnob::mouseDown (const juce::MouseEvent& e)
 {
     // the undo step begins here, not when the editor hears of the click: Alt + click resets the knob right in
     // Slider::mouseDown
+    held = ! isOtherButton (e);
+    if (! held)
+        return;
     if (hooks.begin) hooks.begin();
     downPos = fedPos = e.position;
     lastPos = inParent (e);
@@ -115,20 +118,35 @@ void PointerKnob::mouseDown (const juce::MouseEvent& e)
 }
 
 // juce::Slider works the value out from the distance to where the mouse went down. It is handed a position that
-// follows the mouse, by a tenth of each movement while Ctrl (Cmd on a Mac) is down: pressing the key or letting it go
+// follows the mouse, by a tenth of each movement while Ctrl, Cmd or Shift is down: pressing the key or letting it go
 // in the middle of a drag changes the speed from there on, and the knob never jumps. What a drag went past the end stop
 // is dropped before a fine movement: at a tenth of the speed the way back over it would be ten times as long.
 void PointerKnob::mouseDrag (const juce::MouseEvent& e)
 {
+    if (! held)
+        return;
     const auto pos = inParent (e);
-    if (e.mods.isCommandDown())
+    const bool fine = e.mods.isCommandDown() || e.mods.isCtrlDown() || e.mods.isShiftDown();
+    if (fine)
     {
         const double range = getMouseDragSensitivity(), moved = (fedPos.x - downPos.x) + (downPos.y - fedPos.y);
         fedPos.y += (float) (moved - juce::jlimit (-downProportion * range, (1.0 - downProportion) * range, moved));
     }
-    fedPos += (pos - lastPos) * (e.mods.isCommandDown() ? kFineDrag : 1.0f);
+    fedPos += (pos - lastPos) * (fine ? kFineDrag : 1.0f);
     lastPos = pos;
     juce::Slider::mouseDrag (e.withNewPosition (fedPos));
+}
+
+void PointerKnob::mouseUp (const juce::MouseEvent& e)
+{
+    if (std::exchange (held, false))
+        juce::Slider::mouseUp (e);
+}
+
+void PointerKnob::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (! isOtherButton (e))
+        juce::Slider::mouseDoubleClick (e);
 }
 
 // (followed in the parent: another window can switch the view during the drag, and the knob is somewhere else then)
@@ -138,10 +156,31 @@ juce::Point<float> PointerKnob::inParent (const juce::MouseEvent& e) const
     return parent != nullptr ? parent->getLocalPoint (this, e.position) : e.position;
 }
 
+// A wheel notch turns the knob as far as juce::Slider turns it. The small messages of a touchpad or a fine wheel come to
+// the same way in the end (the slider goes one step of the value at least for each, and ran away with them): how far they
+// have got is kept in wheelProportion, the value follows from step to step.
 void PointerKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
+    const double turned = (std::abs (w.deltaX) > std::abs (w.deltaY) ? -w.deltaX : w.deltaY) * (w.isReversed ? -1.0f : 1.0f);
+    if (turned == 0.0 || e.mods.isAnyMouseButtonDown())
+        return;
+    if (std::abs (turned) >= (double) StepSelector::kNotchDelta && e.eventTime == lastWheelTime)     // the same notch delivered twice
+        return;
+    lastWheelTime = e.eventTime;
+
+    const double now = getValue();
+    if (now != wheelValue)          // (moved in another way since, or never by the wheel)
+        wheelProportion = valueToProportionOfLength (now);
+    wheelProportion = juce::jlimit (0.0, 1.0, wheelProportion + kWheelTravel * turned);
+    wheelValue = getNormalisableRange().snapToLegalValue (proportionOfLengthToValue (wheelProportion));
+    if (wheelValue == now)
+        return;
     if (hooks.wheel) hooks.wheel (this);
-    juce::Slider::mouseWheelMove (e, w);
+    {
+        const juce::Slider::ScopedDragNotification gesture (*this);
+        setValue (wheelValue, juce::sendNotificationSync);
+    }
+    wheelValue = getValue();
     if (hooks.end) hooks.end();
 }
 
@@ -162,15 +201,13 @@ ValueBox::ValueBox (juce::AudioProcessorValueTreeState& state, const juce::Strin
     setWantsKeyboardFocus (false);          // (setEditable switched it on; while a value is typed the text box has it)
     onTextChange = [this]
     {
-        // something without a digit in it (an emptied box, a slip of the keyboard) is not a value: nothing changes
-        if (! getText().containsAnyOf ("0123456789"))
+        // something without a number in it (an emptied box, a slip of the keyboard) is not a value: nothing changes
+        if (const auto value = plainValueForText (param->getParameterID(), getText()))
         {
-            refresh();
-            return;
+            if (hooks.begin) hooks.begin();
+            attachment.setValueAsCompleteGesture (*value);
+            if (hooks.end) hooks.end();
         }
-        if (hooks.begin) hooks.begin();
-        attachment.setValueAsCompleteGesture (param->convertFrom0to1 (juce::jlimit (0.0f, 1.0f, param->getValueForText (getText()))));
-        if (hooks.end) hooks.end();
         refresh();
     };
     applyThemeColours();
@@ -312,8 +349,11 @@ void StepSelector::paint (juce::Graphics& g)
 //  after a control has seen the mouse-down)
 void StepSelector::mouseDown (const juce::MouseEvent& e)
 {
+    pressIsOver = isOtherButton (e);        // (such a press chooses nothing)
+    if (pressIsOver)
+        return;
     downIndex = index;
-    moved = pressIsOver = false;
+    moved = false;
     if (row)
         setHovered (buttonAt (e.position.x), true);
 }
@@ -394,7 +434,7 @@ void StepSelector::mouseUp (const juce::MouseEvent& e)
 // taken once the swipe has gone far enough, and the coasting is ignored.
 void StepSelector::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (w.deltaY == 0.0f)
+    if (w.deltaY == 0.0f || e.mods.isAnyMouseButtonDown())
         return;
     const float delta = w.isReversed ? -w.deltaY : w.deltaY;
 
@@ -576,7 +616,7 @@ LeverSwitch::LeverSwitch (juce::AudioProcessorValueTreeState& state, const juce:
 
 void LeverSwitch::mouseUp (const juce::MouseEvent& e)
 {
-    if (getLocalBounds().toFloat().contains (e.position))
+    if (std::exchange (held, false) && getLocalBounds().toFloat().contains (e.position))
         attachment.setValueAsCompleteGesture (up == upWhenOn ? 0.0f : 1.0f);      // the other position
 }
 

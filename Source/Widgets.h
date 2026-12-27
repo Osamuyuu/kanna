@@ -1,6 +1,8 @@
 #pragma once
 
 #include <functional>
+#include <limits>
+#include <utility>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -17,12 +19,38 @@ struct EditHooks
     std::function<void (juce::Component*)> wheel;       // before a wheel step on that control; then end()
 };
 
+/** The right or the middle mouse button: a press of it changes nothing. (Ctrl + click on a Mac is the left one: a fine drag.) */
+inline bool isOtherButton (const juce::MouseEvent& e) noexcept { return e.mods.isRightButtonDown() || e.mods.isMiddleButtonDown(); }
+
+/** A JUCE button that only the left mouse button presses. */
+template <typename ButtonType>
+class LeftClicked : public ButtonType
+{
+public:
+    explicit LeftClicked (const juce::String& name) : ButtonType (name) {}
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        held = ! isOtherButton (e);
+        if (held)
+            ButtonType::mouseDown (e);
+    }
+    void mouseDrag (const juce::MouseEvent& e) override { if (held) ButtonType::mouseDrag (e); }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (std::exchange (held, false))
+            ButtonType::mouseUp (e);
+    }
+
+private:
+    bool held = false;
+};
+
 /** Repaints a moving part of the panel and counts it (the UI test checks that nothing is redrawn at rest). */
 void redraw (juce::Component&);
 int getRedrawCount() noexcept;
 
 //==============================================================================
-/** CUT, BOOST, HARMONICS and OUTPUT: a pointer knob. Drag (with Ctrl / Cmd: a tenth of the way), wheel,
+/** CUT, BOOST, HARMONICS and OUTPUT: a pointer knob. Drag (with Ctrl, Cmd or Shift: a tenth of the way), wheel,
     double-click = default. */
 class PointerKnob : public juce::Slider
 {
@@ -32,17 +60,23 @@ public:
 
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
     void setHeadRadius (float);
     static constexpr float kFineDrag = 0.1f;
+    static constexpr double kWheelTravel = 0.15;        // of the knob's travel, for a wheel step of 1 (as juce::Slider)
     /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
     float getPointerAngle();
 
 private:
     juce::RangedAudioParameter* param = nullptr;
     EditHooks& hooks;
-    bool dragging = false;
+    bool dragging = false;                              // a gesture is open
+    bool held = false;                                  // the left button went down on this knob
+    double wheelProportion = 0.0, wheelValue = std::numeric_limits<double>::quiet_NaN();    // where the wheel has turned the knob to, and the value it showed there
+    juce::Time lastWheelTime;
     juce::Point<float> inParent (const juce::MouseEvent&) const;
     juce::Point<float> downPos, lastPos, fedPos;        // the mouse (at the press; last, in the parent), and the position the slider is handed instead
     double downProportion = 0.0;                        // where the knob was at the press
@@ -187,6 +221,7 @@ public:
     LeverSwitch (juce::AudioProcessorValueTreeState&, const juce::String& paramID, bool upWhenOn,
                  const juce::String& lampOffWhenOnID = {});
     void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent& e) override { held = ! isOtherButton (e); }
     void mouseUp (const juce::MouseEvent&) override;
     bool isUp() const noexcept { return up; }
     bool isIn() const noexcept { return up; }               // the IN lever: in circuit
@@ -198,17 +233,17 @@ public:
     static constexpr float kLampDx = 36.0f;
 
 private:
-    bool upWhenOn = false, up = true, lampOff = false;
+    bool upWhenOn = false, up = true, lampOff = false, held = false;
     float scale = 1.0f;
     juce::ParameterAttachment attachment;
     std::unique_ptr<juce::ParameterAttachment> lampAttachment;
 };
 
 /** Settings (gear) button: theme and UI scale. */
-class GearButton : public juce::Button
+class GearButton : public LeftClicked<juce::Button>
 {
 public:
-    GearButton() : juce::Button ("Settings") {}
+    GearButton() : LeftClicked<juce::Button> ("Settings") {}
     void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
 };
 
