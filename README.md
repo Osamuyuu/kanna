@@ -100,7 +100,7 @@ nothing else: no parameter, no undo step, nothing in the session.
 | Hint bar | a line of help (Korean) for whatever the mouse is over: a control, its name, its scale |
 | Themes, size | Sakura (the default) or Dark, UI scale 75 / 100 / 125 / 150 / 200 %, from the gear button; remembered per computer. A window that would not fit the screen opens in the largest size that does; the choice stays |
 
-Knobs: drag, mouse wheel, double-click = default, Ctrl-drag (Cmd on a Mac) or Shift-drag = fine, a tenth of a plain drag.
+Knobs: drag, mouse wheel, double-click = default; with Ctrl (Cmd on a Mac) or Shift, drag and wheel go a tenth of the way.
 The number under a knob: double-click to type (`3.5` or `3,5`, the first number counts; Enter = apply, Esc = cancel; text
 without a number changes nothing). In the host's own text field the frequency selectors take a number too: `250`, `1200` or
 `1.2k` goes to the nearest position. The right and the middle mouse button change nothing.
@@ -309,7 +309,7 @@ New:
 - Names, captions and the numbers of the scales have a line in the hint bar too.
 - No window is larger than the screen: a UI scale that does not fit opens as large as fits, and counts again on a larger
   screen.
-- Shift-drag is a fine drag as well as Ctrl-drag (Cmd on a Mac).
+- Shift is fine movement as well as Ctrl (Cmd on a Mac), and the wheel has it too: a tenth of the way.
 
 Fixed:
 

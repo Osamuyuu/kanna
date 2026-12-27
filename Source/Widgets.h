@@ -50,7 +50,7 @@ void redraw (juce::Component&);
 int getRedrawCount() noexcept;
 
 //==============================================================================
-/** CUT, BOOST, HARMONICS and OUTPUT: a pointer knob. Drag (with Ctrl, Cmd or Shift: a tenth of the way), wheel,
+/** CUT, BOOST, HARMONICS and OUTPUT: a pointer knob. Drag and wheel (with Ctrl, Cmd or Shift: a tenth of the way),
     double-click = default. */
 class PointerKnob : public juce::Slider
 {

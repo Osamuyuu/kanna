@@ -2560,6 +2560,24 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 dragRaw (*k, c, c.translated (0.0f, -40.0f), ModifierKeys (ModifierKeys::leftButtonModifier | key));
                 check ("W6 " + k->getParameter()->getParameterID() + ": " + name + " + drag 40 px = a tenth of it", (float) k->valueToProportionOfLength (k->getValue()) - from,
                        40.0f / 2500.0f, 0.002f);
+
+                // the wheel too: ten notches with the key go as far as one without
+                auto notches = [&] (int count, ModifierKeys mods, bool sideways)
+                {
+                    k->getParameter()->setValueNotifyingHost (0.25f);
+                    settle();
+                    const float before = (float) k->valueToProportionOfLength (k->getValue());
+                    MouseWheelDetails w;
+                    w.deltaX = sideways ? 0.5f * 120.0f / 256.0f : 0.0f;
+                    w.deltaY = sideways ? 0.0f : 0.5f * 120.0f / 256.0f;
+                    w.isReversed = w.isSmooth = w.isInertial = false;
+                    for (int n = 0; n < count; ++n)
+                        k->mouseWheelMove (mk (*k, c, c, 0, false, mods), w);
+                    return (float) k->valueToProportionOfLength (k->getValue()) - before;
+                };
+                check ("W6 ... " + String (name) + " + ten notches of the wheel = one without it", notches (10, ModifierKeys (key), false), notches (1, {}, false), 0.002f);
+                if (key == ModifierKeys::shiftModifier)
+                    check ("W6 ... the same as a Mac sends it, sideways", notches (10, ModifierKeys (key), true), notches (1, {}, false), 0.002f);
             }
         allToDefault();
     }

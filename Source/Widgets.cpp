@@ -103,6 +103,19 @@ void PointerKnob::setHeadRadius (float r)
     repaint();
 }
 
+namespace
+{
+    /** Ctrl, Cmd or Shift: a tenth of the movement. */
+    bool isFine (const juce::MouseEvent& e) noexcept { return e.mods.isCommandDown() || e.mods.isCtrlDown() || e.mods.isShiftDown(); }
+
+    /** How far the wheel was turned up. (With Shift down a Mac tells it as a turn to the side.) */
+    float wheelUp (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) noexcept
+    {
+        const float d = w.deltaY == 0.0f && e.mods.isShiftDown() ? w.deltaX : w.deltaY;
+        return w.isReversed ? -d : d;
+    }
+}
+
 void PointerKnob::mouseDown (const juce::MouseEvent& e)
 {
     // the undo step begins here, not when the editor hears of the click: Alt + click resets the knob right in
@@ -126,7 +139,7 @@ void PointerKnob::mouseDrag (const juce::MouseEvent& e)
     if (! held)
         return;
     const auto pos = inParent (e);
-    const bool fine = e.mods.isCommandDown() || e.mods.isCtrlDown() || e.mods.isShiftDown();
+    const bool fine = isFine (e);
     if (fine)
     {
         const double range = getMouseDragSensitivity(), moved = (fedPos.x - downPos.x) + (downPos.y - fedPos.y);
@@ -161,7 +174,8 @@ juce::Point<float> PointerKnob::inParent (const juce::MouseEvent& e) const
 // have got is kept in wheelProportion, the value follows from step to step.
 void PointerKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    const double turned = (std::abs (w.deltaX) > std::abs (w.deltaY) ? -w.deltaX : w.deltaY) * (w.isReversed ? -1.0f : 1.0f);
+    const bool sideways = std::abs (w.deltaX) > std::abs (w.deltaY) && ! e.mods.isShiftDown();      // counts as well, as in juce::Slider
+    const double turned = sideways ? (w.isReversed ? w.deltaX : -w.deltaX) : wheelUp (e, w);
     if (turned == 0.0 || e.mods.isAnyMouseButtonDown())
         return;
    #if JUCE_MAC
@@ -176,7 +190,7 @@ void PointerKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
     const double now = getValue();
     if (now != wheelValue)          // (moved in another way since, or never by the wheel)
         wheelProportion = valueToProportionOfLength (now);
-    wheelProportion = juce::jlimit (0.0, 1.0, wheelProportion + kWheelTravel * turned);
+    wheelProportion = juce::jlimit (0.0, 1.0, wheelProportion + kWheelTravel * turned * (isFine (e) ? kFineDrag : 1.0f));
     wheelValue = getNormalisableRange().snapToLegalValue (proportionOfLengthToValue (wheelProportion));
     if (wheelValue == now)
         return;
@@ -439,9 +453,9 @@ void StepSelector::mouseUp (const juce::MouseEvent& e)
 // taken once the swipe has gone far enough, and the coasting is ignored.
 void StepSelector::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (w.deltaY == 0.0f || e.mods.isAnyMouseButtonDown())
+    const float delta = wheelUp (e, w);
+    if (delta == 0.0f || e.mods.isAnyMouseButtonDown())
         return;
-    const float delta = w.isReversed ? -w.deltaY : w.deltaY;
 
     // a pause, or fingers back on the trackpad while it still coasts, starts a new run of wheel steps
     const auto now = e.eventTime.toMilliseconds();
