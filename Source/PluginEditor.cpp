@@ -510,7 +510,7 @@ namespace
             return *testArea;
         const auto& displays = juce::Desktop::getInstance().getDisplays();
         const auto* d = window.getPeer() != nullptr ? displays.getDisplayForRect (window.getScreenBounds())
-                                                    : displays.getDisplayForPoint (juce::Desktop::getMousePositionFloat());
+                                                    : displays.getDisplayForPoint (juce::Desktop::getMousePosition().toFloat());
         return d != nullptr ? d->userBounds.toNearestInt() : juce::Rectangle<int>();
     }
 
