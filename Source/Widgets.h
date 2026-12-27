@@ -49,6 +49,14 @@ private:
 void redraw (juce::Component&);
 int getRedrawCount() noexcept;
 
+/** Whose wheel it is: a Mac marks what comes from a touchpad as smooth, on Windows a notch is known by its size.
+    (The window test tries both on either.) */
+#if JUCE_MAC
+inline bool macWheel = true;
+#else
+inline bool macWheel = false;
+#endif
+
 //==============================================================================
 /** CUT, BOOST, HARMONICS and OUTPUT: a pointer knob. Drag and wheel (with Ctrl, Cmd or Shift: a tenth of the way),
     double-click = default. */

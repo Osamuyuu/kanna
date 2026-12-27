@@ -1877,7 +1877,9 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             const float dragged = get (k.id);
             check1 (name + "a drag up turns it (" + String (dragged, 2) + " dB)", dragged > 0.3f);
             wheelRaw (k.knob, notch);
-            check1 (name + "a wheel notch turns it further (" + String (get (k.id), 2) + " dB)", get (k.id) > dragged + 0.05f);
+            // (as far as this system's notch goes: a Mac's is a sixth of the one on Windows)
+            check (name + "a wheel notch turns it further (" + String (get (k.id), 2) + " dB), of the travel",
+                   (float) (k.knob.valueToProportionOfLength (get (k.id)) - k.knob.valueToProportionOfLength (dragged)), (float) PointerKnob::kWheelTravel * notch, 0.001f);
             check1 (name + "... Undo lit", view->undoButton.isEnabled());
             doubleClickRaw (k.knob, c);
             check (name + "double-click = its default", get (k.id), 0.0f, 0.0f);
@@ -2281,11 +2283,29 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                                                                                                                  && std::abs (first - w.start) > 0.05f);
         }
 
-        // a notch in one message, or in the many small ones of a touchpad or a fine wheel: the same way
+        // ... a slow swipe is no rest, though it takes many of its messages (one every 0.4 s here) until the knob goes a step further
+        {
+            set2 (pid::lowCut, 0.0f);
+            later (5000);
+            for (int j = 0; j < 80; ++j)
+            {
+                later (400);
+                wheelRaw (v2.low.cut, 0.5f / 256.0f, true);
+            }
+            const float swiped = value2 (pid::lowCut);
+            v2.undoButton.onClick();
+            check1 ("W1 a slow swipe over LOW CUT, to " + String (swiped, 2) + " dB: one Undo takes all of it back (" + String (value2 (pid::lowCut), 2) + ")",
+                    swiped > 0.015f && value2 (pid::lowCut) == 0.0f);
+        }
+
+        // a notch in one message, or in the many small ones of a touchpad or a fine wheel: the same way (a Mac marks those as smooth)
         struct F { PointerKnob& k; String id; float from; };
+        const bool ownWheel = macWheel;
+        for (const bool mac : { false, true })
         for (const auto& f : { F { v2.low.cut, pid::lowCut, 0.0f }, F { v2.mid.cut, pid::midCut, 8.0f }, F { v2.low.boost, pid::lowBoost, 0.0f },
                                F { v2.harmKnob, pid::harm, 100.0f }, F { v2.outputKnob, pid::output, -6.0f } })
         {
+            macWheel = mac;
             const float interval = f.id == pid::harm ? 0.1f : 0.01f;
             float got[4] = {};
             const int parts[4] = { 1, 8, 40, 120 };
@@ -2296,11 +2316,11 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 for (int j = 0; j < parts[k]; ++j)
                 {
                     later (15);
-                    wheelRaw (f.k, 0.5f * 120.0f / 256.0f / (float) parts[k], k > 1);
+                    wheelRaw (f.k, 0.5f * 120.0f / 256.0f / (float) parts[k], k > (mac ? 0 : 1));
                 }
                 got[k] = value2 (f.id);
             }
-            say ("    " + f.id + " from " + String (f.from, 1) + ", one wheel notch in 1 / 8 / 40 / 120 messages: " + String (got[0], 2) + " / " + String (got[1], 2)
+            say ("    " + String (mac ? "a Mac's wheel, " : "") + f.id + " from " + String (f.from, 1) + ", one wheel notch in 1 / 8 / 40 / 120 messages: " + String (got[0], 2) + " / " + String (got[1], 2)
                  + " / " + String (got[2], 2) + " / " + String (got[3], 2));
             check1 ("W5 " + f.id + ": a wheel notch in many small messages goes as far as in one", got[0] > f.from + 2.0f * interval
                         && std::abs (got[1] - got[0]) <= 1.01f * interval && std::abs (got[2] - got[0]) <= 1.01f * interval && std::abs (got[3] - got[0]) <= 1.01f * interval);
@@ -2310,7 +2330,26 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 wheelRaw (f.k, -0.5f / 256.0f, true);
             }
             check ("W5 " + f.id + ": ... and as far back", value2 (f.id), f.from, 1.01f * interval);
+            if (mac)
+            {
+                // a mouse's wheel turned slowly: a Mac sends a tenth of a line for a notch then, less than a step of the value. It is one all the same
+                for (const float up : { 1.0f, -1.0f })
+                {
+                    const float start = value2 (f.id);
+                    int moves = 0;
+                    for (int j = 0; j < 10; ++j)
+                    {
+                        later (100);
+                        const float before = value2 (f.id);
+                        wheelRaw (f.k, up / 256.0f);
+                        moves += (value2 (f.id) - before) * up > 0.0f ? 1 : 0;
+                    }
+                    check1 ("W5 " + f.id + ": a Mac's mouse wheel turned slowly " + (up > 0.0f ? "up" : "down") + ", " + String (moves) + " of ten notches moved it, "
+                                + String (start, 2) + " to " + String (value2 (f.id), 2), moves == 10 && std::abs (value2 (f.id) - start) < 21.0f * interval);
+                }
+            }
         }
+        macWheel = ownWheel;
         {
             set2 (pid::output, 0.0f);
             later (5000);

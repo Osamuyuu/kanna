@@ -169,32 +169,35 @@ juce::Point<float> PointerKnob::inParent (const juce::MouseEvent& e) const
     return parent != nullptr ? parent->getLocalPoint (this, e.position) : e.position;
 }
 
-// A wheel notch turns the knob as far as juce::Slider turns it. The small messages of a touchpad or a fine wheel come to
-// the same way in the end (the slider goes one step of the value at least for each, and ran away with them): how far they
-// have got is kept in wheelProportion, the value follows from step to step.
+// A wheel notch turns the knob as far as juce::Slider turns it, by a step of the value at least (a Mac sends less than that
+// for a mouse's wheel turned slowly). The small messages of a touchpad or a fine wheel come to the same way in the end (the
+// slider goes a step for each of them too, and ran away with them): how far they have got is kept in wheelProportion, the
+// value follows from step to step.
 void PointerKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
     const bool sideways = std::abs (w.deltaX) > std::abs (w.deltaY) && ! e.mods.isShiftDown();      // counts as well, as in juce::Slider
     const double turned = sideways ? (w.isReversed ? w.deltaX : -w.deltaX) : wheelUp (e, w);
     if (turned == 0.0 || e.mods.isAnyMouseButtonDown())
         return;
-   #if JUCE_MAC
-    const bool notch = ! w.isSmooth;            // (as in StepSelector::mouseWheelMove)
-   #else
-    const bool notch = std::abs (turned) >= (double) StepSelector::kNotchDelta;
-   #endif
+    const bool notch = macWheel ? ! w.isSmooth : std::abs (turned) >= (double) StepSelector::kNotchDelta;     // (as in StepSelector::mouseWheelMove)
     if (notch && e.eventTime == lastWheelTime)      // delivered twice, as juce::Slider has it
         return;
     lastWheelTime = e.eventTime;
+    if (hooks.wheel) hooks.wheel (this);        // (for every message: one that does not move the knob yet is no rest)
 
     const double now = getValue();
     if (now != wheelValue)          // (moved in another way since, or never by the wheel)
         wheelProportion = valueToProportionOfLength (now);
     wheelProportion = juce::jlimit (0.0, 1.0, wheelProportion + kWheelTravel * turned * (isFine (e) ? kFineDrag : 1.0f));
-    wheelValue = getNormalisableRange().snapToLegalValue (proportionOfLengthToValue (wheelProportion));
+    const auto range = getNormalisableRange();
+    wheelValue = range.snapToLegalValue (proportionOfLengthToValue (wheelProportion));
+    if (notch && wheelValue == now)
+    {
+        wheelValue = range.snapToLegalValue (now + (turned > 0.0 ? getInterval() : -getInterval()));
+        wheelProportion = valueToProportionOfLength (wheelValue);
+    }
     if (wheelValue == now)
         return;
-    if (hooks.wheel) hooks.wheel (this);
     {
         const juce::Slider::ScopedDragNotification gesture (*this);
         setValue (wheelValue, juce::sendNotificationSync);
@@ -467,14 +470,10 @@ void StepSelector::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseW
     wheelLastMs = now;
     swipeCoasting = w.isInertial;
 
-   #if JUCE_MAC
-    const bool notch = ! w.isSmooth;            // a mouse wheel (its steps are small here too, but not "smooth")
-   #else
-    // JUCE on Windows reports one notch as 0.234 (juce_Windowing_windows.cpp). Smaller steps are fractions of a
-    // notch (a touchpad or a fine wheel) and are taken as a swipe; once a run has had one, bigger steps in that
-    // run count with the swipe too
-    const bool notch = ! w.isSmooth && std::abs (w.deltaY) >= kNotchDelta && ! inSwipe;
-   #endif
+    // a mouse wheel: on a Mac its steps are small too, but not "smooth". JUCE on Windows reports one notch as 0.234
+    // (juce_Windowing_windows.cpp). Smaller steps are fractions of a notch there (a touchpad or a fine wheel) and are
+    // taken as a swipe; once a run has had one, bigger steps in that run count with the swipe too
+    const bool notch = ! w.isSmooth && (macWheel || (std::abs (w.deltaY) >= kNotchDelta && ! inSwipe));
     int direction = delta > 0.0f ? 1 : -1;
     if (! notch)
     {
