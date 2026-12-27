@@ -170,59 +170,87 @@ void ThemeManager::setSettingsFileForTesting (const juce::File& f)
     settingsFileOverride() = f;
 }
 
-ThemeId ThemeManager::loadSaved()
+namespace
 {
-    const auto file = getSettingsFile();
-    if (! file.existsAsFile())
-        return ThemeId::Sakura;
-    juce::PropertiesFile props (file, settingsOptions());
-    return props.getValue ("theme") == themeName (ThemeId::Dark) ? ThemeId::Dark : ThemeId::Sakura;
-}
-
-ThemeManager::ThemeManager()
-{
-    gTheme = (int) loadSaved();
-    const auto file = getSettingsFile();
-    if (file.existsAsFile())
+    struct Settings
     {
+        ThemeId theme = ThemeId::Sakura;
+        float scale = 1.0f;
+        ViewId view = ViewId::Simple;
+    };
+    Settings lastKnown;         // what the windows of this process had last
+
+    /** What the settings file says, from one read of it; whatever it does not say (or says wrongly) is the default. */
+    Settings readSettings()
+    {
+        const auto file = ThemeManager::getSettingsFile();
+        Settings s;
+        if (! file.existsAsFile())
+            return s;
+        if (! juce::FileInputStream (file).openedOk())      // another program holds it for the moment: it says nothing now
+            return lastKnown;
         juce::PropertiesFile props (file, settingsOptions());
+        if (props.getValue ("theme") == themeName (ThemeId::Dark))
+            s.theme = ThemeId::Dark;
         const double saved = props.getDoubleValue ("scale", 1.0);
-        if (saved >= 0.75 && saved <= 2.0)              // anything else (a word, "nan") = 100 %
-            scale = (float) saved;
-        view = props.getValue ("view") == viewName (ViewId::Full) ? ViewId::Full : ViewId::Simple;
+        if (saved >= 0.75 && saved <= 2.0)                  // anything else (a word, "nan") = 100 %
+            s.scale = (float) saved;
+        if (props.getValue ("view") == viewName (ViewId::Full))
+            s.view = ViewId::Full;
+        return s;
     }
 }
 
-void ThemeManager::save (const juce::String& key, const juce::var& value)
+ThemeId ThemeManager::loadSaved() { return readSettings().theme; }
+
+ThemeManager::ThemeManager()
 {
+    lastKnown = readSettings();
+    gTheme = (int) lastKnown.theme;
+    scale = lastKnown.scale;
+    view = lastKnown.view;
+}
+
+void ThemeManager::save (const juce::String& key) const
+{
+    lastKnown = { currentTheme(), scale, view };
     const auto file = getSettingsFile();
    #if JUCE_WINDOWS
     if (file.existsAsFile() && ! file.hasWriteAccess())
         return;             // read-only: JUCE would keep trying to replace it for a second, the window frozen (on a Mac it is replaced at once)
    #endif
     juce::PropertiesFile props (file, settingsOptions());
-    props.setValue (key, value);
+    // the one that was chosen (another host may have chosen the others since); all three where the file has none or is damaged
+    const bool all = ! file.existsAsFile() || ! props.isValidFile();
+    auto write = [&] (const char* name, const juce::var& value)
+    {
+        if (all || key == name)
+            props.setValue (name, value);
+    };
+    write ("theme", themeName (currentTheme()));
+    write ("scale", (double) scale);
+    write ("view", viewName (view));
     props.saveIfNeeded();
 }
 
 void ThemeManager::setScale (float s)
 {
     scale = juce::jlimit (0.75f, 2.0f, s);
-    save ("scale", (double) scale);
+    save ("scale");
     sendSynchronousChangeMessage();
 }
 
 void ThemeManager::setView (ViewId id)
 {
     view = id;
-    save ("view", viewName (id));
+    save ("view");
     sendSynchronousChangeMessage();
 }
 
 void ThemeManager::setTheme (ThemeId id)
 {
     gTheme = (int) id;
-    save ("theme", themeName (id));
+    save ("theme");
     sendSynchronousChangeMessage();
 }
 
