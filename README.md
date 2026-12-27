@@ -27,8 +27,9 @@
 노브를 더블클릭하면 처음 값으로 돌아가고, 숫자 칸을 더블클릭하면 값을 직접 칠 수 있습니다.
 
 처음에는 위 그림의 **Simple** 화면으로 열립니다. 오른쪽 위 `Simple | Full`에서 **Full**을 누르면 밴드별 BOOST, 배음의
-양(HARMONICS 노브), TUBE까지 모든 컨트롤이 나옵니다. 화면만 바뀌고 소리는 그대로입니다. 버튼에 `Full (2)`처럼 숫자가
-붙어 있으면 Full에서만 보이는 설정 2개가 바뀌어 있다는 뜻이고, 마우스를 올리면 맨 아래 줄에 무엇인지 나옵니다.
+양(HARMONICS 노브), TUBE까지 모든 컨트롤이 나옵니다. 화면만 바뀌고 소리는 그대로입니다. Simple 화면의 버튼에
+`Full (2)`처럼 숫자가 붙어 있으면 Full에서만 보이는 설정 2개가 바뀌어 있다는 뜻이고, 마우스를 올리면 맨 아래 줄에
+무엇인지 나옵니다.
 
 ## 다운로드 / Download
 
@@ -93,15 +94,16 @@ nothing else: no parameter, no undo step, nothing in the session.
 | TUBE | lever up = the tube stage's own harmonics, made from the EQ's output whatever is cut (see *How it works*); on in a new instance, off in a session saved with 1.0 or 1.1; its lamp is lit while it adds them (not while bypassed) |
 | IN | lever down = bypass (the host's bypass) |
 | Meter, lamps | needle: added harmonics, TUBE's included, relative to the output (−60 … −20 dB, 0.1 … 10 %); a lamp per band glows with the harmonics that band's cut adds |
-| Undo / Redo | every click, typed value and run of wheel steps is one step, undoable the moment it ends; what the host changes (automation, its bypass button) is not in it |
+| Undo / Redo | every click, typed value and run of wheel steps (a rest of 0.7 s ends it) is one step, undoable the moment it ends; what the host changes (automation, its bypass button) is not in it |
 | Presets | none; the one program the plug-in reports to the host is named None |
-| Simple, Full | the switch left of the gear, one click, at the same window size. What only Full shows, is not at its default and has an effect now (a BOOST, HARMONICS while something is cut, TUBE off) is counted on it, `Full (3)`, and listed in its hint; remembered per computer and followed by every open window |
-| Hint bar | a line of help (Korean) for whatever the mouse is over |
-| Themes, size | Sakura (the default) or Dark, UI scale 75 / 100 / 125 / 150 / 200 %, from the gear button; remembered per computer |
+| Simple, Full | the switch left of the gear, one click, at the same window size. What only Full shows, is not at its default and has an effect now (a BOOST, HARMONICS while something is cut, TUBE off) is counted on it while Simple is shown, `Full (3)`, and listed in its hint; remembered per computer and followed by every open window |
+| Hint bar | a line of help (Korean) for whatever the mouse is over: a control, its name, its scale |
+| Themes, size | Sakura (the default) or Dark, UI scale 75 / 100 / 125 / 150 / 200 %, from the gear button; remembered per computer. A window that would not fit the screen opens in the largest size that does; the choice stays |
 
-Knobs: drag, mouse wheel, double-click = default, Ctrl-drag (Cmd on a Mac) = fine, a tenth of a plain drag. The
-number under a knob: double-click to type (`3.5` or `3,5`; Enter = apply, Esc = cancel; something that is not a
-number changes nothing).
+Knobs: drag, mouse wheel, double-click = default, Ctrl-drag (Cmd on a Mac) or Shift-drag = fine, a tenth of a plain drag.
+The number under a knob: double-click to type (`3.5` or `3,5`, the first number counts; Enter = apply, Esc = cancel; text
+without a number changes nothing). In the host's own text field the frequency selectors take a number too: `250`, `1200` or
+`1.2k` goes to the nearest position. The right and the middle mouse button change nothing.
 Frequency selectors: click a number, click the knob for the next position (Shift = previous; every click
 counts, however quick), drag, or wheel (one position per notch, or per swipe on a trackpad). In the Simple view they are
 a row of buttons: click one, drag along the row, or wheel.
@@ -191,7 +193,9 @@ M26c). TUBE is off from the first sample also when a host loads the session afte
 any audio (`KannaUiShot`). A new instance starts with TUBE on. Since 1.1, sessions saved with 1.0 open with
 every BOOST at 0 dB. The nine parameters of 1.0, then the three boosts of 1.1, then TUBE keep their IDs, ranges
 and order, also in an Audio Unit's list, so automation recorded with 1.0 or 1.1 stays where it was. The window
-is 1176 × 544 at 100 % in both views, as in 1.1 (1080 × 500 in 1.0); the UI scale setting is kept.
+is 1176 × 544 at 100 % in both views, as in 1.1 (1080 × 500 in 1.0); the UI scale setting is kept. Where the chosen scale is
+larger than the screen's work area (less 80 pixels for the host's title bar) the window is as large as fits, in steps of
+12.5 %, at least 50 %; on a larger screen the choice counts again.
 
 Things to know: the ratio is the same at any level (down to −80 dBFS of removed signal), unlike hardware
 whose distortion grows with level. On a stereo track the louder channel sets it for both: with the same signal on
@@ -230,7 +234,7 @@ For TUBE (M32–M36): its 2nd and 3rd harmonic against level and frequency, agai
 model of the stage, the tone's own level, DC (also with DC in), aliasing, latency, switching it on and off,
 Bypass, HARMONICS, the cuts' harmonics with it on, 32 / 64 bit, block sizes, stereo, silence and NaN input; the
 sessions saved by 1.0.0 and 1.1.0 open with TUBE off (M26b, M26c); the speed (M16) with TUBE on and off, each
-measured three times and judged by the best. CI runs it on macOS (VST3 and AU) and on Windows (VST3), plus
+measured three times and judged by the best. M37 types 50 values into the host's own text fields. CI runs it on macOS (VST3 and AU) and on Windows (VST3), plus
 `auval` and the UI test (`KannaUiShot`, which also checks, in both views and at every UI scale, that nothing on the
 panel is clipped or lies on top of something else, measures the size and the contrast of every text in both themes,
 and tests the switch between the views, the TUBE lever, its lamp, its Undo and the state rules).
@@ -291,18 +295,46 @@ sound is that of 1.2.0: all 1431 renders of 1.2.0's test suite are identical byt
 
 ## Changes in 1.3.0
 
+New:
+
 - **Simple view**: the controls one needs, large, each with a few words on what it does. `Simple | Full`, left of the
   gear, switches; a computer that has not chosen yet starts with Simple, also after an update from 1.2.1. Full has every
-  control where it was, `Full (3)` counts what is set there and not visible in Simple.
-- Easier to read: no text under 17 px at 100 % (15 before); text at 4.5 : 1 or more against its background in both
-  themes (measured: at least 5.3 : 1 in Sakura and 8.3 : 1 in Dark, 4.4 and 6.7 before), greyed-out buttons at 3 : 1 or
-  more (3.4 and 4.3, before 2.4 and 2.8); lamps, levers, the chosen frequency and, in Sakura, the frame around a value
-  being typed stand out more.
-- Fixed: a settings file whose UI scale is not a number opened the window at 75 %, or not at all (0 × 0 pixels for
-  `nan`); it opens at 100 % now. On Windows a read-only settings file froze the window for a second at every choice of a
-  theme or a scale.
-- The sound is that of 1.2.1: nothing in the signal path, the parameters or the saved state was changed, and all 1443
-  renders of the test suite are identical byte for byte (compared on Windows).
+  control where it was (only the meter's name moved, from its face to the line under it). In Simple, `Full (3)` counts what
+  is set there and cannot be seen.
+- Larger letters. At 100 %, as em size with the font Windows has: names in Simple 18 px, values and frequencies 20, what a control does and the hint
+  bar 15; nothing anywhere under 12.8 (11.3 before). Every text at 4.5 : 1 or more against its background in both themes
+  (measured: at least 5.6 : 1 in Sakura and 6.0 : 1 in Dark, 4.4 and 6.7 before), greyed-out buttons at 3 : 1 or more (3.4
+  and 4.3, before 2.4 and 2.8); lamps, levers, the chosen button and the frame around a value being typed stand out more.
+- Names, captions and the numbers of the scales have a line in the hint bar too.
+- No window is larger than the screen: a UI scale that does not fit opens as large as fits, and counts again on a larger
+  screen.
+- Shift-drag is a fine drag as well as Ctrl-drag (Cmd on a Mac).
+
+Fixed:
+
+- One Undo took back every run of wheel steps on a knob since the last click, however long the pause between them. A rest of
+  0.7 s ends a run now.
+- A touchpad or a fine wheel turned the knobs too far, near 0 dB many times too far. The small steps of such a wheel add up
+  to what a notch does.
+- The right and the middle mouse button turned knobs, moved levers and pressed buttons like the left one; the wheel, turned
+  while a frequency was being dragged, moved it on.
+- A frequency typed into the host's own text field (`250`, `1.2k`, `10k`) was always the first position; it goes to the
+  nearest one.
+- `1/3` typed for a value was read as 13: the first number counts now. Digits in full width are read. Text without a number in
+  the host's field set 0, or the first position; the value stays as it is.
+- With blocks of audio more than a quarter of a second apart (16384 samples at 48 kHz) the needle and the lamps kept falling and
+  rising.
+- A window opened while another program held the settings file came up in Sakura at 100 %. A choice made over a damaged
+  settings file lost the other settings.
+- A settings file whose UI scale is not a number opened the window at 75 %, or not at all (0 × 0 pixels for `nan`); it opens
+  at 100 % now. On Windows a read-only settings file froze the window for a second at every choice of a theme or a scale.
+- `설치.bat` / `제거.bat`: an apostrophe in the folder's path no longer ends in "permission was not granted" without a prompt.
+  From folders in which Windows cannot start a batch file as administrator (`&` or `^` in the path, `( , ; =` in a path without
+  a blank, `@` in one with a blank) the scripts say so before the prompt, and what to do, instead of "in use". A path that is
+  too long to copy from is refused before the installed version is touched.
+
+The sound is that of 1.2.1: nothing in the signal path, the parameters or the saved state was changed, and all 1445
+renders of the test suite are identical byte for byte (compared on Windows).
 
 ## Build
 
