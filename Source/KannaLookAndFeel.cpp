@@ -12,17 +12,23 @@ namespace
 
 void setFontStretchForTesting (float stretch) { fontStretch = stretch; }
 
-juce::Font withCapitalsCentred (juce::Font f)
+juce::Rectangle<float> capitalOf (const juce::Font& f)
 {
-    constexpr float below = 0.048f;         // where Malgun Gothic has the middle of an H, under the middle of the line, in parts of its height
     const auto face = f.getTypefacePtr();
     juce::Path h;
     if (const auto glyph = face != nullptr ? face->getNominalGlyphForCodepoint ('H') : std::nullopt)
         face->getOutlineForGlyph (*glyph, h);
-    if (h.isEmpty())
+    return h.getBounds();
+}
+
+juce::Font withCapitalsCentred (juce::Font f, juce::Rectangle<float> capital)
+{
+    constexpr float below = 0.048f;         // where Malgun Gothic has the middle of an H, under the middle of the line, in parts of its height
+    if (capital.isEmpty())
         return f;
-    // in parts of the em size, as the outline is: the line stays as high as it is, the baseline moves in it
-    const float line = f.getHeight() / f.getHeightInPoints(), ascent = 0.5f * (line + h.getBounds().getHeight()) + below * line;
+    // in parts of the em size, as the outline is: the line stays as high as it is, the baseline moves in it. (The middle of the
+    // letter where it is drawn, not half its height: the capitals of Apple SD Gothic Neo stand above the baseline.)
+    const float line = f.getHeight() / f.getHeightInPoints(), ascent = (0.5f + below) * line - capital.getCentreY();
     f.setAscentOverride (ascent);
     f.setDescentOverride (line - ascent);
     return f;
@@ -32,7 +38,7 @@ juce::Font uiFont (float height, bool bold)
 {
     juce::Font f (juce::FontOptions (uiTypefaceName(), height, bold ? juce::Font::bold : juce::Font::plain));
    #if JUCE_MAC
-    f = withCapitalsCentred (f);
+    f = withCapitalsCentred (f, capitalOf (f));
    #endif
     return fontStretch == 1.0f ? f : f.withHorizontalScale (fontStretch);
 }

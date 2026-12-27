@@ -22,7 +22,9 @@ juce::Font uiFont (float height, bool bold = false);
 
 /** The same font at the same size with its capitals and digits as far down in a line as Malgun Gothic's, which the panel is laid
     out with. (The Mac's font has them a twentieth of the line higher: letters above the middle of buttons and value boxes.) */
-juce::Font withCapitalsCentred (juce::Font);
+juce::Font withCapitalsCentred (juce::Font, juce::Rectangle<float> capital);
+/** Where a font draws an H, in em: the baseline is 0, above it is negative. */
+juce::Rectangle<float> capitalOf (const juce::Font&);
 
 /** Tests only: draws every text this much wider (the UI test's stand-in for a wider system font). 1 = normal. */
 void setFontStretchForTesting (float stretch);

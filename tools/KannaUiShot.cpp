@@ -2799,8 +2799,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     // ---------------------------------------------------------------- W10 the letters stand in the middle of their line on a Mac too, whose font has them
     // higher in it. (Arial has them where the Mac's font has: here it stands in for it)
     {
-        // the middle of what is drawn of "H0" under the middle of its box, in parts of the font's height
-        auto belowMiddle = [] (const Font& f)
+        // the middle of what is drawn of "H0" under the middle of its box, in parts of the font's height (lift: drawn that much higher, in em)
+        auto belowMiddle = [] (const Font& f, float lift = 0.0f)
         {
             Image img (Image::RGB, 300, 200, true, SoftwareImageType());
             {
@@ -2808,6 +2808,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 g.fillAll (Colours::white);
                 g.setColour (Colours::black);
                 g.setFont (f);
+                g.addTransform (AffineTransform::translation (0.0f, -lift * f.getHeightInPoints()));
                 g.drawText ("H0", 0, 0, 300, 200, Justification::centred, false);
             }
             int top = 200, bottom = 0;
@@ -2821,7 +2822,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             return (0.5f * (float) (top + bottom) - 100.0f) / f.getHeight();
         };
         const Font other (FontOptions ("Arial", 100.0f, Font::bold));
-        const auto centred = withCapitalsCentred (other);
+        const auto centred = withCapitalsCentred (other, capitalOf (other));
         const float own = belowMiddle (uiFont (100.0f, true)), raw = belowMiddle (other), after = belowMiddle (centred);
         say ("    the middle of the capitals under the middle of the line, in parts of its height: the window's font " + String (own, 3) + ", Arial " + String (raw, 3)
              + ", centred " + String (after, 3));
@@ -2829,7 +2830,12 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         check1 ("W10 another font (Arial): higher up as it comes, as Malgun Gothic when centred, no larger, no wider", raw < 0.03f && std::abs (after - 0.048f) <= 0.012f
                     && centred.getHeight() == other.getHeight() && std::abs (centred.getHeightInPoints() - other.getHeightInPoints()) < 0.01f
                     && std::abs (GlyphArrangement::getStringWidth (centred, "HARMONICS") - GlyphArrangement::getStringWidth (other, "HARMONICS")) < 0.1f);
-        check ("W10 ... and what is Malgun Gothic's already stays where it is", belowMiddle (withCapitalsCentred (uiFont (100.0f))), belowMiddle (uiFont (100.0f)), 0.006f);
+        check ("W10 ... and what is Malgun Gothic's already stays where it is", belowMiddle (withCapitalsCentred (uiFont (100.0f), capitalOf (uiFont (100.0f)))),
+               belowMiddle (uiFont (100.0f)), 0.006f);
+        // the Mac's font (Apple SD Gothic Neo) has its capitals 0.04 em above the baseline
+        for (const float lift : { 0.04f, -0.04f })
+            check ("W10 capitals that stand " + String (lift, 2) + " em above the baseline: as far down as the others",
+                   belowMiddle (withCapitalsCentred (other, capitalOf (other).translated (0.0f, -lift)), lift), 0.048f, 0.012f);
     }
 
     // ---------------------------------------------------------------- V4 every text that is drawn, measured: how large it is (em px), how well
