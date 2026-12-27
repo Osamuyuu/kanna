@@ -34,6 +34,14 @@ void kannaUnlockFile (void*);
 static uint32 testNowMs = 0;
 static uint32 testClock() { return testNowMs; }
 
+// The Mac's font is wider than the one the window is laid out with. Where this runs with Malgun Gothic, the texts are
+// also tried with letters that much wider; on a Mac its own font is what is tried.
+#if JUCE_MAC
+static constexpr float kWiderFont = 1.0f;
+#else
+static constexpr float kWiderFont = 1.12f;
+#endif
+
 static Image snapshot (Component& c)
 {
     return c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f);
@@ -1484,7 +1492,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
 
     // ================================================================ U2 nothing squeezed, nothing cut off, nothing small
     // (sizes in em px, what a text program calls a size, not JUCE's font height: that is 1.33 times as much here)
-    for (float stretch : { 1.0f, 1.12f })            // the letters as they are, and 12 % wider, as the Mac's font is
+    for (float stretch : { 1.0f, kWiderFont })
     {
         setFontStretchForTesting (stretch);
         const auto stored = proc->apvts.copyState();
@@ -1964,6 +1972,14 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             setP (boostId (b), 6.0f);
         setP (pid::harm, 199.9f);
         shows ("all of them", "Full (5)", ko (u8"LOW BOOST +6.0 dB, MID BOOST +6.0 dB, HIGH BOOST +6.0 dB, HARMONICS 199.9 %, TUBE 꺼짐"));
+        for (float stretch : { 1.0f, kWiderFont })
+        {
+            setFontStretchForTesting (stretch);
+            const float w = GlyphArrangement::getStringWidth (uiFont (geo::kBarFont), view->hintFor (&view->fullButton));
+            check1 ("V3 ... that list fits the hint bar, letters at " + String (roundToInt (100.0f * stretch)) + " % of their width (" + String (w, 0) + " of "
+                        + String (view->hintLabel.getWidth()) + " px)", w <= (float) view->hintLabel.getWidth());
+        }
+        setFontStretchForTesting (1.0f);
         const float needs = GlyphArrangement::getStringWidth (view->hintLabel.getFont(), view->hintFor (&view->fullButton));
         check1 ("V3 ... the longest list fits the hint bar (" + String (needs, 0) + " of " + String (view->hintLabel.getWidth()) + " px)", needs <= (float) view->hintLabel.getWidth());
         setP (pid::bypass, 1.0f);
@@ -2235,7 +2251,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         auto set2 = [&] (const String& id, float v) { auto* p = p2->apvts.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); };
         auto later = [&] (int ms) { testNowMs += (uint32) ms; clock += ms; };
         struct W { Component& c; String id, name; float start, step; };
-        for (const auto& w : { W { v2.low.cut, pid::lowCut, "LOW CUT", 0.0f, notch }, W { v2.high.boost, pid::highBoost, "HIGH BOOST", 0.0f, notch },
+        for (const auto& w : { W { v2.low.cut, pid::lowCut, "LOW CUT", 4.0f, notch }, W { v2.high.boost, pid::highBoost, "HIGH BOOST", 2.0f, notch },
                                W { v2.outputKnob, pid::output, "OUTPUT", 0.0f, -notch }, W { v2.mid.selector, pid::midFreq, "MID's selector", 0.0f, notch } })
         {
             set2 (w.id, w.start);
@@ -2294,6 +2310,25 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 wheelRaw (f.k, -0.5f / 256.0f, true);
             }
             check ("W5 " + f.id + ": ... and as far back", value2 (f.id), f.from, 1.01f * interval);
+        }
+        {
+            set2 (pid::output, 0.0f);
+            later (5000);
+            auto wheelNow = [&] (bool sameTime)
+            {
+                if (sameTime)
+                    --clock;                    // (mk gives every event a time of its own)
+                MouseWheelDetails w;
+                w.deltaX = 0.0f;
+                w.deltaY = -notch;
+                w.isReversed = w.isSmooth = w.isInertial = false;
+                const auto c = centreOf (v2.outputKnob);
+                v2.outputKnob.mouseWheelMove (mk (v2.outputKnob, c, c, 1, false, {}), w);
+                return value2 (pid::output);
+            };
+            const float once = wheelNow (false);
+            check1 ("W5 the same notch delivered twice (one time stamp) counts once", once < 0.0f && wheelNow (true) == once);
+            check ("W5 ... the next one again", wheelNow (false), 2.0f * once, 0.02f);
         }
 
         // displays: blocks of 16384 samples (341 ms at 48 kHz), a steady tone, the window's tick every 33 ms
@@ -2823,9 +2858,9 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 for (int k = 0; k < 2 * (int) std::size (kScales); ++k)
                 {
                     const float scale = kScales[k % (int) std::size (kScales)];
-                    if (const float wide = k < (int) std::size (kScales) ? 1.0f : 1.12f; wide != stretch)
+                    if (const float wide = k < (int) std::size (kScales) ? 1.0f : kWiderFont; wide != stretch)
                     {
-                        stretch = wide;                 // the second time round: letters 12 % wider, as the Mac's font has them
+                        stretch = wide;                 // the second time round
                         setFontStretchForTesting (stretch);
                         reopen();
                         view->runTimerNow();
@@ -2844,7 +2879,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 stretch = 1.0f;
                 setFontStretchForTesting (stretch);
                 reopen();
-                check1 (where + ": at every UI scale, also with letters 12 % wider, no text cut off or squeezed (" + clipped.joinIntoString (", ").substring (0, 200) + ")", clipped.isEmpty());
+                check1 (where + ": at every UI scale, also with a wider font, no text cut off or squeezed (" + clipped.joinIntoString (", ").substring (0, 200) + ")", clipped.isEmpty());
                 check1 (where + ": ... and none over another (" + over.joinIntoString (", ").substring (0, 200) + ")", over.isEmpty());
 
                 // the lines and shapes that say something, in the picture at 200 %: each against what lies next to it

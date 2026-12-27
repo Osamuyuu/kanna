@@ -164,7 +164,12 @@ void PointerKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
     const double turned = (std::abs (w.deltaX) > std::abs (w.deltaY) ? -w.deltaX : w.deltaY) * (w.isReversed ? -1.0f : 1.0f);
     if (turned == 0.0 || e.mods.isAnyMouseButtonDown())
         return;
-    if (std::abs (turned) >= (double) StepSelector::kNotchDelta && e.eventTime == lastWheelTime)     // the same notch delivered twice
+   #if JUCE_MAC
+    const bool notch = ! w.isSmooth;            // (as in StepSelector::mouseWheelMove)
+   #else
+    const bool notch = std::abs (turned) >= (double) StepSelector::kNotchDelta;
+   #endif
+    if (notch && e.eventTime == lastWheelTime)      // delivered twice, as juce::Slider has it
         return;
     lastWheelTime = e.eventTime;
 
