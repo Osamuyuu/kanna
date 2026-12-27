@@ -269,7 +269,7 @@ namespace
     }
 
     /** The meter without its needle: bezel, face, two scales. Every size in it is the Full view's times s. */
-    void meterFace (juce::Graphics& g, const Palette& p, Pt corner, float s, bool named)
+    void meterFace (juce::Graphics& g, const Palette& p, Pt corner, float s)
     {
         const auto shine = juce::Colours::white.withAlpha (p.light ? 0.55f : 0.07f);
         const auto numberFont = uiFont (geo::kMeterFont * s, true), plainFont = uiFont (geo::kMeterFont * s);
@@ -334,10 +334,6 @@ namespace
         }
         print (g, "dB", { face.getX() + 6.0f, face.getY() + 3.0f, 28.0f * s, 18.0f * s }, plainFont, J::centredLeft, p.meterInk);
         print (g, "%", numberBox (20.0f, polar (pivot, 104.0f * s, rad (-70.0f))), plainFont, J::centred, p.meterInk);
-        // the name sits in the corner the needle never rests in
-        if (named)
-            print (g, "HARMONICS", { face.getRight() - 6.0f - 105.0f * s, corner.y + 115.0f * s, 105.0f * s, 20.0f * s }, uiFont (geo::kSmallNameFont * s, true),
-                   J::centredRight, p.meterInk);
         // cover over the needle's pivot
         const float cover = geo::kPivotCover * s;
         g.setColour (juce::Colour (p.light ? 0xff3a2a30 : 0xff15171b));
@@ -387,7 +383,8 @@ namespace
         }
 
         // ---- the meter; under it HARMONICS and OUTPUT; the levers, each with its name to the left
-        meterFace (g, p, { geo::kMeterX, geo::kMeterY }, 1.0f, true);
+        meterFace (g, p, { geo::kMeterX, geo::kMeterY }, 1.0f);
+        centredText (g, p, "HARMONICS", geo::kPivotX, geo::kMeterNameTop, geo::kMeterNameHeight, name, p.ink);
         smallScale (g, p, { geo::kHarmX, geo::kSmallKnobY }, 1.0f, geo::kSmallNumberFont, kHarmNumbers);
         smallScale (g, p, { geo::kOutputX, geo::kSmallKnobY }, 1.0f, geo::kSmallNumberFont, kOutputNumbers);
         centredText (g, p, "HARMONICS", geo::kHarmX, geo::kSmallCaptionTop, geo::kSmallCaptionHeight, name, p.ink);
@@ -411,7 +408,7 @@ namespace
             centredText (g, p, ko (u8"깎을 주파수 (Hz)"), cx, at::kRowCaptionTop, at::kCaptionHeight, caption, p.inkDim);
         }
 
-        meterFace (g, p, { at::kMeterX, at::kMeterY }, at::kMeterScale, false);
+        meterFace (g, p, { at::kMeterX, at::kMeterY }, at::kMeterScale);
         {
             // the name and the caption side by side on one baseline, centred under the meter as a pair
             const auto shows = ko (u8"깎은 만큼 더해진 배음");

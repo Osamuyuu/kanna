@@ -12,9 +12,28 @@ namespace
 
 void setFontStretchForTesting (float stretch) { fontStretch = stretch; }
 
+juce::Font withCapitalsCentred (juce::Font f)
+{
+    constexpr float below = 0.048f;         // where Malgun Gothic has the middle of an H, under the middle of the line, in parts of its height
+    const auto face = f.getTypefacePtr();
+    juce::Path h;
+    if (const auto glyph = face != nullptr ? face->getNominalGlyphForCodepoint ('H') : std::nullopt)
+        face->getOutlineForGlyph (*glyph, h);
+    if (h.isEmpty())
+        return f;
+    // in parts of the em size, as the outline is: the line stays as high as it is, the baseline moves in it
+    const float line = f.getHeight() / f.getHeightInPoints(), ascent = 0.5f * (line + h.getBounds().getHeight()) + below * line;
+    f.setAscentOverride (ascent);
+    f.setDescentOverride (line - ascent);
+    return f;
+}
+
 juce::Font uiFont (float height, bool bold)
 {
-    const juce::Font f (juce::FontOptions (uiTypefaceName(), height, bold ? juce::Font::bold : juce::Font::plain));
+    juce::Font f (juce::FontOptions (uiTypefaceName(), height, bold ? juce::Font::bold : juce::Font::plain));
+   #if JUCE_MAC
+    f = withCapitalsCentred (f);
+   #endif
     return fontStretch == 1.0f ? f : f.withHorizontalScale (fontStretch);
 }
 

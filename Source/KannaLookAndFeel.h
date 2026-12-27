@@ -20,6 +20,10 @@ inline juce::String uiTypefaceName()
 /** Sizes are JUCE's font heights: 1.33 times the em size with Malgun Gothic (18 = 13.5 em px, 20 = 15, 24 = 18, 27 = 20). */
 juce::Font uiFont (float height, bool bold = false);
 
+/** The same font at the same size with its capitals and digits as far down in a line as Malgun Gothic's, which the panel is laid
+    out with. (The Mac's font has them a twentieth of the line higher: letters above the middle of buttons and value boxes.) */
+juce::Font withCapitalsCentred (juce::Font);
+
 /** Tests only: draws every text this much wider (the UI test's stand-in for a wider system font). 1 = normal. */
 void setFontStretchForTesting (float stretch);
 

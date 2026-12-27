@@ -228,8 +228,8 @@ void MainView::layoutFull()
     tubeLever.setBounds (box (geo::kTubeLeverX - 30.0f, geo::kLeverY - 26.0f, 84.0f, 52.0f));
 
     const float between = 0.5f * (geo::kHarmX + geo::kOutputX), captionBottom = geo::kSmallCaptionTop + geo::kSmallCaptionHeight;
-    const float meterBottom = geo::kMeterY + geo::kMeterH, leverBottom = geo::kLeverY + 26.0f;
-    zone (meter, geo::kMeterX, geo::kMeterY, geo::kMeterX + geo::kMeterW, meterBottom);
+    const float meterBottom = geo::kMeterNameTop + geo::kMeterNameHeight, leverBottom = geo::kLeverY + 26.0f;
+    zone (meter, geo::kMeterLeft, geo::kMeterY, geo::kMeterRight, meterBottom);
     zone (harmKnob, geo::kMeterLeft, meterBottom, between, captionBottom);
     zone (outputKnob, between, meterBottom, geo::kMeterRight, captionBottom);
     zone (tubeLever, geo::kMeterLeft, geo::kLeverY - 26.0f, between, leverBottom);
@@ -510,8 +510,8 @@ namespace
             return *testArea;
         const auto& displays = juce::Desktop::getInstance().getDisplays();
         const auto* d = window.getPeer() != nullptr ? displays.getDisplayForRect (window.getScreenBounds())
-                                                    : displays.getDisplayForPoint (juce::Desktop::getMousePosition());
-        return d != nullptr ? d->userArea : juce::Rectangle<int>();
+                                                    : displays.getDisplayForPoint (juce::Desktop::getMousePositionFloat());
+        return d != nullptr ? d->userBounds.toNearestInt() : juce::Rectangle<int>();
     }
 
     constexpr int kTitleBar = 80;       // of the host's window around this one: title, buttons
