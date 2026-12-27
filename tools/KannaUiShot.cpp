@@ -1311,6 +1311,24 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                     check1 ("U22 " + name + ": ... with the editor's look", &menu->getLookAndFeel() == &ed->getLookAndFeel());
                     check1 ("U22 " + name + ": ... in the theme's colours", menu->findColour (PopupMenu::backgroundColourId) == pal().popupBg
                                                                                && currentTheme() == (theme == 2 ? ThemeId::Dark : ThemeId::Sakura));
+                    // every line of it, the version too: how large, how well it stands out, cut off or squeezed
+                    Image bare (Image::RGB, menu->getWidth(), menu->getHeight(), true, SoftwareImageType());
+                    TextSpy spy (bare, 1.0f, false);
+                    {
+                        Graphics g (spy);
+                        menu->paintEntireComponent (g, false);
+                    }
+                    float em = 100.0f, weakest = 100.0f;
+                    bool whole = true;
+                    for (const auto& line : spy.texts)
+                    {
+                        em = jmin (em, line.em);
+                        weakest = jmin (weakest, contrastBehind (bare, line.box, line.colour));
+                        whole = whole && ! line.cutOff && ! line.squeezed;
+                    }
+                    check1 ("U22 " + name + ": ... its " + String ((int) spy.texts.size()) + " lines at 13 em px or more (" + String (em, 1) + "), at 4.5 : 1 or more ("
+                                + String (weakest, 2) + "), none cut off or squeezed",
+                            spy.texts.size() == 10 && em >= 13.0f && weakest >= 4.5f && whole);
                 }
                 PopupMenu::dismissAllActiveMenus();
                 settle();
@@ -1465,8 +1483,17 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     }
 
     // ================================================================ U2 nothing squeezed, nothing cut off, nothing small
+    // (sizes in em px, what a text program calls a size, not JUCE's font height: that is 1.33 times as much here)
+    for (float stretch : { 1.0f, 1.12f })            // the letters as they are, and 12 % wider, as the Mac's font is
     {
-        float worstFit = 1.0e9f, minHeight = 1.0e9f;
+        setFontStretchForTesting (stretch);
+        const auto stored = proc->apvts.copyState();
+        edOwner.reset();
+        edOwner.reset (proc->createEditor());
+        ed = dynamic_cast<KannaAudioProcessorEditor*> (edOwner.get());
+        view = &ed->getView();
+        (void) snapshot (*ed);
+        float worstFit = 1.0e9f, minEm = 1.0e9f;
         String worstText;
         for (const auto& r : engraveLog())
         {
@@ -1475,7 +1502,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 worstFit = r.boxWidth - r.neededWidth;
                 worstText = r.text;
             }
-            minHeight = jmin (minHeight, r.fontHeight);
+            minEm = jmin (minEm, uiFont (r.fontHeight).getHeightInPoints());
         }
         say ("    " + String ((int) engraveLog().size()) + " pieces of lettering; tightest \"" + worstText + "\" with " + String (worstFit, 1) + " px to spare");
         check1 ("U2 every piece of lettering has the room it needs", engraveLog().size() > 60 && worstFit >= 0.0f);
@@ -1486,7 +1513,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         for (auto* l : labels)
         {
             unsqueezed = unsqueezed && l->getMinimumHorizontalScale() == 1.0f;
-            minHeight = jmin (minHeight, l->getFont().getHeight());
+            minEm = jmin (minEm, l->getFont().getHeightInPoints());
         }
         check1 ("U2 no label may be squeezed sideways (" + String (labels.size()) + " labels)", labels.size() == 10 && unsqueezed);
 
@@ -1529,9 +1556,17 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                                                      && GlyphArrangement::getStringWidth (buttonFont, "Redo") <= (float) view->redoButton.getWidth() - 6.0f
                                                      && GlyphArrangement::getStringWidth (buttonFont, "Simple") <= (float) view->simpleButton.getWidth() - 6.0f
                                                      && GlyphArrangement::getStringWidth (buttonFont, "Full (5)") <= (float) view->fullButton.getWidth() - 6.0f);
-        minHeight = jmin (minHeight, buttonFont.getHeight(), lf.getPopupMenuFont().getHeight());
-        check ("U2 smallest text anywhere (pt)", minHeight, kMinFontHeight, 0.001f);
+        minEm = jmin (minEm, buttonFont.getHeightInPoints(), lf.getPopupMenuFont().getHeightInPoints());
+        check1 ("U2 smallest text anywhere: 12.5 em px or more (" + String (minEm, 2) + ")", minEm >= 12.5f);
+        say ("    (letters at " + String (roundToInt (100.0f * stretch)) + " % of their width)");
+        check1 ("U2 ... the window opened again: the same settings", proc->apvts.copyState().isEquivalentTo (stored));
     }
+    setFontStretchForTesting (1.0f);
+    edOwner.reset();
+    edOwner.reset (proc->createEditor());
+    ed = dynamic_cast<KannaAudioProcessorEditor*> (edOwner.get());
+    view = &ed->getView();
+    settle();
 
     // ================================================================ U17 the layout: nothing clipped, nothing on top of anything else
     // Every control inside the window; no two controls overlapping; no two pieces of lettering overlapping (the text's
@@ -2636,7 +2671,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         check1 ("W9 100 % again", ed->getWidth() == 1176 && ed->getHeight() == 544);
     }
 
-    // ---------------------------------------------------------------- V4 every text that is drawn, measured: how large it is, how well
+    // ---------------------------------------------------------------- V4 every text that is drawn, measured: how large it is (em px), how well
     // it stands out against the picture behind it, that none is cut off, squeezed or over another (tools/DrawnText.h)
     {
         struct Seen { DrawnText t; String kind; };
@@ -2652,12 +2687,13 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             return String ("other");
         };
         // the window is drawn once more, part by part, by a context that writes the texts down and leaves them out of the picture
+        float stretch = 1.0f;
         auto drawnTexts = [&] (float scale)
         {
             Image bare (Image::RGB, roundToInt ((float) geo::kWidth * scale), roundToInt ((float) geo::kHeight * scale), true, SoftwareImageType());
             std::vector<Seen> all;
             {
-                TextSpy spy (bare, scale, false);
+                TextSpy spy (bare, scale, false, stretch);
                 Graphics g (spy);
                 g.addTransform (AffineTransform::scale (scale));
                 auto take = [&] (std::function<String (const String&)> kind)
@@ -2721,8 +2757,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                     count = (int) texts.size();
                     for (const auto& [t, kind] : texts)
                     {
-                        if (! smallest.count (kind) || t.height < smallest[kind])
-                            smallest[kind] = t.height;
+                        if (! smallest.count (kind) || t.em < smallest[kind])
+                            smallest[kind] = t.em;
                         const String group = kind == "greyed" ? "greyed" : "text";
                         if (! weakest.count (group) || t.contrast < weakest[group])
                         {
@@ -2733,21 +2769,30 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                             thin.add (t.text);
                     }
                 }
-                String line = "    " + where + " (" + String (count) + " texts, sizes at 100 %):";
+                String line = "    " + where + " (" + String (count) + " texts, smallest in em px at 100 %):";
                 for (const auto& [kind, h] : smallest)
-                    line << " " << kind << " " << String (h, 1) << ",";
+                    line << " " << kind << " " << String (h, 2) << ",";
                 say (line + " lowest contrast " + String (weakest["text"], 2) + " (" + weakestText["text"] + "), greyed out " + String (weakest["greyed"], 2));
                 auto least = [&] (const char* kind, float px) { return smallest.count (kind) && smallest[kind] >= px - 0.01f; };
-                check1 (where + ": sizes (names, values, captions, hint bar, numbers, the rest)",
-                        simple ? least ("name", 18.0f) && least ("value", 18.0f) && least ("caption", 15.0f) && least ("hint", 15.0f)
-                                     && least ("number", 14.0f) && least ("other", 14.0f) && least ("greyed", 14.0f)
-                               : least ("name", 14.0f) && least ("value", 14.0f) && least ("hint", 15.0f) && least ("number", 13.0f)
-                                     && least ("other", 13.0f) && least ("greyed", 13.0f));
+                check1 (where + ": sizes in em px (" + (simple ? "names 18, values 20, captions and hint bar 15, numbers and the rest 13"
+                                                                : "names and values 14, hint bar 15, numbers and the rest 12.5") + " or more)",
+                        simple ? least ("name", 18.0f) && least ("value", 20.0f) && least ("caption", 15.0f) && least ("hint", 15.0f)
+                                     && least ("number", 13.0f) && least ("other", 13.0f) && least ("greyed", 13.0f)
+                               : least ("name", 14.0f) && least ("value", 14.0f) && least ("hint", 15.0f) && least ("number", 12.5f)
+                                     && least ("other", 12.5f) && least ("greyed", 12.5f));
                 check1 (where + ": names and values in bold (" + thin.joinIntoString (", ") + ")", thin.isEmpty());
                 check1 (where + ": every text at 4.5 : 1 or more against what is behind it", weakest["text"] >= 4.5f);
                 check1 (where + ": a greyed out button's text at 3 : 1 or more", weakest["greyed"] >= 3.0f);
-                for (float scale : kScales)
+                for (int k = 0; k < 2 * (int) std::size (kScales); ++k)
                 {
+                    const float scale = kScales[k % (int) std::size (kScales)];
+                    if (const float wide = k < (int) std::size (kScales) ? 1.0f : 1.12f; wide != stretch)
+                    {
+                        stretch = wide;                 // the second time round: letters 12 % wider, as the Mac's font has them
+                        setFontStretchForTesting (stretch);
+                        reopen();
+                        view->runTimerNow();
+                    }
                     const auto texts = drawnTexts (scale);
                     for (size_t i = 0; i < texts.size(); ++i)
                     {
@@ -2759,7 +2804,10 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                                 over.add (a.text + " / " + texts[j].t.text + " (" + String (scale, 2) + ")");
                     }
                 }
-                check1 (where + ": at every UI scale no text cut off or squeezed (" + clipped.joinIntoString (", ").substring (0, 200) + ")", clipped.isEmpty());
+                stretch = 1.0f;
+                setFontStretchForTesting (stretch);
+                reopen();
+                check1 (where + ": at every UI scale, also with letters 12 % wider, no text cut off or squeezed (" + clipped.joinIntoString (", ").substring (0, 200) + ")", clipped.isEmpty());
                 check1 (where + ": ... and none over another (" + over.joinIntoString (", ").substring (0, 200) + ")", over.isEmpty());
 
                 // the lines and shapes that say something, in the picture at 200 %: each against what lies next to it
@@ -2788,8 +2836,25 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                     shapes.push_back ({ "the needle", contrastOf (at (lit, onNeedle (62.0f, 0.0f)), at (lit, onNeedle (62.0f, -5.0f))) });
                     shapes.push_back ({ "IN's lamp, lit against out", contrastOf (at (lit, lamp), at (out, lamp)) });
                     shapes.push_back ({ "IN's lamp, lit against its rim", contrastOf (at (lit, lamp), at (lit, lamp.translated (6.5f * view->lever.getScale(), 0.0f))) });
-                    shapes.push_back ({ "the lit half of the switch against the other", contrastOf (at (lit, view->simpleButton.getPosition().toFloat() + Point<float> (8.0f, 6.0f)),
-                                                                                                     at (lit, view->fullButton.getPosition().toFloat() + Point<float> (8.0f, 6.0f))) });
+                    // a chosen button against the one next to it: the strongest edge met on the way across the border (its outline)
+                    auto edgeBetween = [&] (Rectangle<float> chosen, Rectangle<float> next)
+                    {
+                        const float border = chosen.getX() < next.getX() ? 0.5f * (chosen.getRight() + next.getX()) : 0.5f * (chosen.getX() + next.getRight());
+                        const float y = chosen.getY() + 6.0f, away = chosen.getX() < next.getX() ? 1.0f : -1.0f;
+                        const auto beside = at (lit, { border + 8.0f * away, y });
+                        float edge = 0.0f;
+                        for (float x = -4.0f; x <= 4.0f; x += 0.5f)
+                            edge = jmax (edge, contrastOf (at (lit, { border + x, y }), beside));
+                        return edge;
+                    };
+                    {
+                        auto& on = simple ? view->simpleButton : view->fullButton;
+                        auto& other = simple ? view->fullButton : view->simpleButton;
+                        shapes.push_back ({ "the chosen half of the switch against the other", edgeBetween (on.getBounds().toFloat(), other.getBounds().toFloat()) });
+                        check1 (where + ": the chosen half of the switch: pink with dark letters on Sakura, green with white ones on Dark",
+                                pal().light ? pal().onBg.getHue() > 0.9f && pal().onBg.getPerceivedBrightness() > 0.75f && pal().onText.getPerceivedBrightness() < 0.35f
+                                            : std::abs (pal().onBg.getHue() - 0.4f) < 0.06f && pal().onText == Colours::white);
+                    }
                     {
                         // the lever stands up: the strongest edge met on the way from its middle out to the panel, against the panel
                         const auto mid = view->lever.getPosition().toFloat() + view->lever.leverCentre() + Point<float> (0.0f, -12.0f * view->lever.getScale());
@@ -2802,8 +2867,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                     if (simple)
                     {
                         auto& s = view->mid.selector;       // 500 Hz is chosen
-                        auto corner = [&] (int i) { return s.getPosition().toFloat() + s.buttonBounds (i).getTopLeft() + Point<float> (8.0f, 7.0f); };
-                        shapes.push_back ({ "the chosen frequency against the next", contrastOf (at (lit, corner (0)), at (lit, corner (1))) });
+                        const auto origin = s.getPosition().toFloat();
+                        shapes.push_back ({ "the chosen frequency against the next", edgeBetween (s.buttonBounds (0) + origin, s.buttonBounds (1) + origin) });
                     }
                     float least3 = 100.0f;
                     line = "    " + where + ":";

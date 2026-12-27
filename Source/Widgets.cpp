@@ -316,7 +316,7 @@ void StepSelector::paint (juce::Graphics& g)
     const auto& p = pal();
     if (row)
     {
-        g.setFont (uiFont (geo::simple::kRowFont, true));
+        g.setFont (uiFont (geo::simple::kValueFont, true));
         for (int pass = 0; pass < 2; ++pass)        // the chosen one last: its edge lies over its neighbours'
             for (int i = 0; i < numPositions; ++i)
                 if ((i == index) == (pass == 1))

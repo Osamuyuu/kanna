@@ -43,13 +43,13 @@ void KannaLookAndFeel::applyPalette (const Palette& p)
     setColour (juce::TextEditor::backgroundColourId, p.editorBg);
     setColour (juce::TextEditor::textColourId, p.popupText);
     setColour (juce::TextEditor::outlineColourId, p.wellLine);
-    setColour (juce::TextEditor::focusedOutlineColourId, p.onBg);
+    setColour (juce::TextEditor::focusedOutlineColourId, p.onLine);
     setColour (juce::TextEditor::highlightColourId, p.accent.withAlpha (0.3f));
     setColour (juce::TextEditor::highlightedTextColourId, p.popupText);
     setColour (juce::CaretComponent::caretColourId, p.popupText);
     setColour (juce::Label::textWhenEditingColourId, p.popupText);
     setColour (juce::Label::backgroundWhenEditingColourId, p.editorBg);
-    setColour (juce::Label::outlineWhenEditingColourId, p.onBg);
+    setColour (juce::Label::outlineWhenEditingColourId, p.onLine);
 }
 
 void KannaLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float pos,
@@ -94,6 +94,17 @@ void KannaLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, b
 
 juce::Font KannaLookAndFeel::getTextButtonFont (juce::TextButton&, int) { return uiFont (geo::kButtonFont, true); }
 juce::Font KannaLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
-juce::Font KannaLookAndFeel::getPopupMenuFont() { return uiFont (17.0f); }
+juce::Font KannaLookAndFeel::getPopupMenuFont() { return uiFont (20.0f); }
+
+// A line that cannot be chosen (the version) is still there to be read: JUCE fades it to half.
+void KannaLookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted,
+                                          bool isTicked, bool hasSubMenu, const juce::String& text, const juce::String& shortcutKeyText,
+                                          const juce::Drawable* icon, const juce::Colour* textColour)
+{
+    const bool note = ! isActive && ! isSeparator;
+    const auto quiet = findColour (juce::PopupMenu::headerTextColourId);
+    LookAndFeel_V4::drawPopupMenuItem (g, area, isSeparator, isActive || note, isHighlighted && ! note, isTicked, hasSubMenu, text, shortcutKeyText,
+                                       icon, note ? &quiet : textColour);
+}
 
 } // namespace kanna

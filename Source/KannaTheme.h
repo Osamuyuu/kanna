@@ -24,7 +24,7 @@ struct Palette
     juce::Colour meterFace, meterInk, needle;
     juce::Colour wellBg, wellText, wellLine;                 // value boxes, buttons
     juce::Colour offText;                                    // a button that is greyed out
-    juce::Colour onBg, onText;                               // the chosen button of a row
+    juce::Colour onBg, onText, onLine;                       // the chosen button of a row, its outline
     juce::Colour screwHi, screwLo, screwSlot;
     juce::Colour leverHi, leverLo, leverLine;                // the IN and TUBE levers: metal and outline
     juce::Colour bar, barText;                               // hint bar

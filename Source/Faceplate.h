@@ -23,11 +23,11 @@ namespace geo
     static_assert (kWidth % 4 == 0 && kHeight % 4 == 0, "whole pixels at every UI scale");
     constexpr float kGrooveTop = 80.0f, kGrooveBottom = (float) kBodyHeight - 14.0f;
 
-    // the lettering's font heights
+    // the lettering's font heights (uiFont: 17 = 12.8 em px, 19 = 14.3, 20 = 15)
     constexpr float kNameFont = 24.0f, kSmallNameFont = 19.0f;         // LOW, MID, HIGH; HARMONICS, OUTPUT, TUBE, IN
     constexpr float kCutNumberFont = 18.0f, kSmallNumberFont = 17.0f, kSelectorFont = 18.0f, kMeterFont = 17.0f;
-    constexpr float kCaptionFont = 17.0f, kSubtitleFont = 17.0f;       // CUT dB, BOOST dB, Hz; CUT EQUALIZER
-    constexpr float kValueFont = 20.0f, kSmallValueFont = 19.0f, kButtonFont = 19.0f, kBarFont = 19.0f, kVersionFont = 17.0f;
+    constexpr float kCaptionFont = 17.0f, kSubtitleFont = 18.0f;       // CUT dB, BOOST dB, Hz; CUT EQUALIZER
+    constexpr float kValueFont = 20.0f, kSmallValueFont = 19.0f, kButtonFont = 19.0f, kBarFont = 20.0f, kVersionFont = 18.0f;
 
     constexpr float kNameTop = 82.0f, kNameHeight = 26.0f;             // band name row
     constexpr float kGlyphWidth = 28.0f, kGlyphHeight = 16.0f;
@@ -75,8 +75,8 @@ namespace geo
         constexpr float kModuleWidth = 244.0f, kMeterLeft = kModuleLeft + 3.0f * kModuleWidth;
         constexpr float moduleCentre (int band) noexcept { return kModuleLeft + kModuleWidth * ((float) band + 0.5f); }
 
-        constexpr float kNameFont = 28.0f, kSmallNameFont = 24.0f, kCaptionFont = 20.0f, kMeterNameFont = 20.0f;
-        constexpr float kNumberFont = 19.0f, kSmallNumberFont = 18.0f, kValueFont = 26.0f, kSmallValueFont = 24.0f, kRowFont = 22.0f;
+        constexpr float kNameFont = 28.0f, kSmallNameFont = 24.0f, kCaptionFont = 20.0f;
+        constexpr float kNumberFont = 19.0f, kSmallNumberFont = 18.0f, kValueFont = 27.0f;      // (kValueFont: the frequencies too)
         constexpr float kCaptionHeight = 22.0f;
 
         constexpr float kNameTop = 80.0f, kNameHeight = 30.0f, kGlyphScale = 1.2f, kNameCaptionTop = 109.0f;
@@ -85,11 +85,12 @@ namespace geo
         constexpr float kValueTop = 346.0f, kValueWidth = 132.0f, kValueHeight = 36.0f;
         constexpr float kRowTop = 409.0f, kRowWidth = 212.0f, kRowHeight = 46.0f, kRowCaptionTop = 466.0f;
 
-        constexpr float kMeterX = kMeterLeft + 16.0f, kMeterY = 84.0f, kMeterScale = 296.0f / kMeterW, kMeterCaptionTop = 252.0f;
-        constexpr float kOutputX = kMeterLeft + 98.0f, kOutputY = 350.0f, kOutputScale = 1.15f;
-        constexpr float kOutputValueTop = 407.0f, kOutputValueWidth = 116.0f, kOutputValueHeight = 30.0f;
+        constexpr float kMeterX = kMeterLeft + 16.0f, kMeterY = 84.0f, kMeterScale = 296.0f / kMeterW;
+        constexpr float kMeterNameTop = 251.0f, kMeterNameHeight = 24.0f;       // under it: its name and, beside that, what it shows
+        constexpr float kOutputX = kMeterLeft + 98.0f, kOutputY = 351.0f, kOutputScale = 1.15f;
+        constexpr float kOutputValueTop = 407.0f, kOutputValueWidth = 120.0f, kOutputValueHeight = 33.0f;
         constexpr float kLeverPairX = kMeterLeft + 240.0f, kLeverY = 381.0f, kLeverScale = 1.7f;   // the lever and its lamp, centred here
-        constexpr float kSmallNameTop = 440.0f, kSmallNameHeight = 24.0f;
+        constexpr float kSmallNameTop = 441.0f, kSmallNameHeight = 24.0f;
     }
 }
 

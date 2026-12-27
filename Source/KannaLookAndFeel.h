@@ -17,13 +17,11 @@ inline juce::String uiTypefaceName()
    #endif
 }
 
+/** Sizes are JUCE's font heights: 1.33 times the em size with Malgun Gothic (18 = 13.5 em px, 20 = 15, 24 = 18, 27 = 20). */
 juce::Font uiFont (float height, bool bold = false);
 
 /** Tests only: draws every text this much wider (the UI test's stand-in for a wider system font). 1 = normal. */
 void setFontStretchForTesting (float stretch);
-
-/** Smallest text anywhere in the editor (logical points). */
-constexpr float kMinFontHeight = 17.0f;
 
 inline juce::String ko (const char* utf8) { return juce::String::fromUTF8 (utf8); }
 
@@ -52,6 +50,9 @@ public:
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
     juce::Font getLabelFont (juce::Label&) override;
     juce::Font getPopupMenuFont() override;
+    void drawPopupMenuItem (juce::Graphics&, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted, bool isTicked,
+                            bool hasSubMenu, const juce::String& text, const juce::String& shortcutKeyText, const juce::Drawable* icon,
+                            const juce::Colour* textColour) override;
 };
 
 } // namespace kanna

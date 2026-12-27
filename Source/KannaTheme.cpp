@@ -56,8 +56,9 @@ namespace
         p.wellText = c (0xff4f2435);
         p.wellLine = c (0xffc88fa0);
         p.offText = c (0xff9c7683);
-        p.onBg = c (0xffb8406a);
-        p.onText = juce::Colours::white;
+        p.onBg = c (0xfff5adc4);
+        p.onText = c (0xff531d35);
+        p.onLine = c (0xffb23a60);
         p.screwHi = c (0xfff2eeea);
         p.screwLo = c (0xffa9a39c);
         p.screwSlot = c (0xff5e5650);
@@ -106,8 +107,9 @@ namespace
         p.wellText = c (0xfff5b04a);
         p.wellLine = c (0xff3d4454);
         p.offText = c (0xff9a7440);
-        p.onBg = c (0xfff2a93b);
-        p.onText = c (0xff1b1408);
+        p.onBg = c (0xff2f6f4a);
+        p.onText = juce::Colours::white;
+        p.onLine = c (0xff63b488);
         p.screwHi = c (0xff9a9da4);
         p.screwLo = c (0xff4a4d54);
         p.screwSlot = c (0xff15171b);

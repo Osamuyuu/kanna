@@ -13,7 +13,8 @@
 struct DrawnText
 {
     juce::String text;
-    float height = 0.0f;                    // the font's height, in the coordinates of the design (100 %)
+    float em = 0.0f;                        // the letters' size, in the coordinates of the design (100 %): what a text program
+                                            // calls "15 px". JUCE's font height is more (1.33 times that with Malgun Gothic)
     bool bold = false;
     bool squeezed = false;                  // drawn narrower than the font is
     bool cutOff = false;                    // part of it lies outside what may be painted
@@ -43,7 +44,9 @@ class TextSpy : public juce::LowLevelGraphicsSoftwareRenderer
 public:
     using Base = juce::LowLevelGraphicsSoftwareRenderer;
 
-    TextSpy (const juce::Image& image, float scaleIn, bool showTextIn) : Base (image), scale (scaleIn), showText (showTextIn) {}
+    /** fullWidth: the horizontal scale of a font nobody has squeezed (more than 1 where a test makes all letters wider). */
+    TextSpy (const juce::Image& image, float scaleIn, bool showTextIn, float fullWidthIn = 1.0f)
+        : Base (image), scale (scaleIn), fullWidth (fullWidthIn), showText (showTextIn) {}
 
     void setOrigin (juce::Point<int> o) override
     {
@@ -100,9 +103,9 @@ public:
         }
         if (! ink.isEmpty())
         {
-            d.height = font.getHeight() * t.followedBy (now.t).getScaleFactor() / scale;
+            d.em = font.getHeightInPoints() * t.followedBy (now.t).getScaleFactor() / scale;
             d.bold = font.isBold();
-            d.squeezed = font.getHorizontalScale() < 0.999f;
+            d.squeezed = font.getHorizontalScale() < fullWidth - 0.001f;
             d.colour = now.colour;
             d.box = ink / scale;
             const auto clip = getClipBounds().toFloat().transformedBy (now.t);
@@ -142,7 +145,7 @@ private:
     struct State { juce::AffineTransform t; juce::Colour colour = juce::Colours::black; };
     State now;
     std::vector<State> saved;
-    float scale = 1.0f;
+    float scale = 1.0f, fullWidth = 1.0f;
     bool showText = true;
 };
 
@@ -155,7 +158,7 @@ inline void dropEdges (std::vector<DrawnText>& texts)
     {
         bool edge = false;
         for (size_t j = i + 1; j < texts.size() && ! edge; ++j)
-            edge = texts[j].glyphs == texts[i].glyphs && texts[j].height == texts[i].height
+            edge = texts[j].glyphs == texts[i].glyphs && texts[j].em == texts[i].em
                        && texts[j].box.getCentre().getDistanceFrom (texts[i].box.getCentre()) < 1.5f;
         if (! edge)
             kept.push_back (texts[i]);

@@ -182,6 +182,7 @@ void MainView::applyView()
         layoutSimple();
     simpleButton.setToggleState (! full, juce::dontSendNotification);
     fullButton.setToggleState (full, juce::dontSendNotification);
+    (full ? fullButton : simpleButton).toFront (false);         // the two share a line: there the chosen one's outline is seen
     refreshHiddenCount();
     plate = {};
     repaint();
@@ -265,14 +266,14 @@ void MainView::layoutSimple()
     const float knob = 70.0f * at::kOutputScale;
     outputKnob.setHeadRadius (geo::kSmallKnobRadius * at::kOutputScale);
     outputKnob.setBounds (around (at::kOutputX, at::kOutputY, knob, knob));
-    outputValue.setFont (uiFont (at::kSmallValueFont, true));
+    outputValue.setFont (uiFont (at::kValueFont, true));
     outputValue.setBounds (box (at::kOutputX - 0.5f * at::kOutputValueWidth, at::kOutputValueTop, at::kOutputValueWidth, at::kOutputValueHeight));
     // the lever's own centre lies left of the middle of the pair it makes with its lamp
     const float s = at::kLeverScale, leverX = at::kLeverPairX - 0.5f * LeverSwitch::kLampDx * s;
     lever.setScale (s);
     lever.setBounds (box (leverX - 30.0f * s, at::kLeverY - 26.0f * s, 84.0f * s, 52.0f * s));
 
-    const float between = 0.5f * (at::kOutputX + at::kLeverPairX) - 3.0f, meterBottom = at::kMeterCaptionTop + at::kCaptionHeight;
+    const float between = 0.5f * (at::kOutputX + at::kLeverPairX) - 3.0f, meterBottom = at::kMeterNameTop + at::kMeterNameHeight;
     zone (meter, at::kMeterLeft, at::kMeterY, geo::kMeterRight, meterBottom);
     zone (outputKnob, at::kMeterLeft, meterBottom, between, bottom);
     zone (lever, between, meterBottom, geo::kMeterRight, bottom);

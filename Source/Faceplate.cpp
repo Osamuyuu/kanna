@@ -269,7 +269,7 @@ namespace
     }
 
     /** The meter without its needle: bezel, face, two scales. Every size in it is the Full view's times s. */
-    void meterFace (juce::Graphics& g, const Palette& p, Pt corner, float s, float nameHeight)
+    void meterFace (juce::Graphics& g, const Palette& p, Pt corner, float s, bool named)
     {
         const auto shine = juce::Colours::white.withAlpha (p.light ? 0.55f : 0.07f);
         const auto numberFont = uiFont (geo::kMeterFont * s, true), plainFont = uiFont (geo::kMeterFont * s);
@@ -335,7 +335,9 @@ namespace
         print (g, "dB", { face.getX() + 6.0f, face.getY() + 3.0f, 28.0f * s, 18.0f * s }, plainFont, J::centredLeft, p.meterInk);
         print (g, "%", numberBox (20.0f, polar (pivot, 104.0f * s, rad (-70.0f))), plainFont, J::centred, p.meterInk);
         // the name sits in the corner the needle never rests in
-        print (g, "HARMONICS", { face.getRight() - 6.0f - 105.0f * s, corner.y + 115.0f * s, 105.0f * s, 20.0f * s }, uiFont (nameHeight, true), J::centredRight, p.meterInk);
+        if (named)
+            print (g, "HARMONICS", { face.getRight() - 6.0f - 105.0f * s, corner.y + 115.0f * s, 105.0f * s, 20.0f * s }, uiFont (geo::kSmallNameFont * s, true),
+                   J::centredRight, p.meterInk);
         // cover over the needle's pivot
         const float cover = geo::kPivotCover * s;
         g.setColour (juce::Colour (p.light ? 0xff3a2a30 : 0xff15171b));
@@ -385,7 +387,7 @@ namespace
         }
 
         // ---- the meter; under it HARMONICS and OUTPUT; the levers, each with its name to the left
-        meterFace (g, p, { geo::kMeterX, geo::kMeterY }, 1.0f, geo::kMeterFont);
+        meterFace (g, p, { geo::kMeterX, geo::kMeterY }, 1.0f, true);
         smallScale (g, p, { geo::kHarmX, geo::kSmallKnobY }, 1.0f, geo::kSmallNumberFont, kHarmNumbers);
         smallScale (g, p, { geo::kOutputX, geo::kSmallKnobY }, 1.0f, geo::kSmallNumberFont, kOutputNumbers);
         centredText (g, p, "HARMONICS", geo::kHarmX, geo::kSmallCaptionTop, geo::kSmallCaptionHeight, name, p.ink);
@@ -409,8 +411,17 @@ namespace
             centredText (g, p, ko (u8"깎을 주파수 (Hz)"), cx, at::kRowCaptionTop, at::kCaptionHeight, caption, p.inkDim);
         }
 
-        meterFace (g, p, { at::kMeterX, at::kMeterY }, at::kMeterScale, at::kMeterNameFont);
-        centredText (g, p, ko (u8"깎은 만큼 더해진 배음"), at::kMeterX + 0.5f * at::kMeterScale * geo::kMeterW, at::kMeterCaptionTop, at::kCaptionHeight, caption, p.inkDim);
+        meterFace (g, p, { at::kMeterX, at::kMeterY }, at::kMeterScale, false);
+        {
+            // the name and the caption side by side on one baseline, centred under the meter as a pair
+            const auto shows = ko (u8"깎은 만큼 더해진 배음");
+            const float nameW = juce::GlyphArrangement::getStringWidth (name, "HARMONICS"), showsW = juce::GlyphArrangement::getStringWidth (caption, shows);
+            const float left = at::kMeterX + 0.5f * (at::kMeterScale * geo::kMeterW - nameW - 10.0f - showsW);
+            const auto below = [] (const juce::Font& f) { return f.getAscent() - 0.5f * f.getHeight(); };       // the baseline, under the middle of the line
+            engrave (g, p, "HARMONICS", { left, at::kMeterNameTop, nameW + 2.0f, at::kMeterNameHeight }, name, J::centredLeft, p.ink);
+            engrave (g, p, shows, { left + nameW + 10.0f, at::kMeterNameTop + below (name) - below (caption), showsW + 2.0f, at::kMeterNameHeight },
+                     caption, J::centredLeft, p.inkDim);
+        }
         smallScale (g, p, { at::kOutputX, at::kOutputY }, at::kOutputScale, at::kSmallNumberFont, kOutputNumbers);
         const float captionTop = at::kRowCaptionTop;        // on one line with the rows' captions
         centredText (g, p, "OUTPUT", at::kOutputX, at::kSmallNameTop, at::kSmallNameHeight, name, p.ink);
@@ -422,15 +433,15 @@ namespace
 
 void drawRowButton (juce::Graphics& g, const Palette& p, juce::Rectangle<float> bounds, bool first, bool last, bool chosen, bool over, bool down)
 {
-    const auto r = bounds.reduced (0.5f);
+    const float line = chosen ? 2.0f : 1.0f;
+    const auto r = bounds.reduced (0.5f * line);
     juce::Path shape;
     shape.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), 6.0f, 6.0f, first, last, first, last);
-    const auto fill = chosen ? p.onBg : p.wellBg;
-    // under the mouse: the chosen one goes away from its text's colour (the text stays readable), any other towards the chosen colour
-    g.setColour (fill.interpolatedWith (chosen ? p.onText.contrasting() : p.onBg, down ? 0.22f : over ? 0.12f : 0.0f));
+    // under the mouse: the chosen one goes away from its text's colour (the text stays readable), any other towards the chosen one's outline
+    g.setColour ((chosen ? p.onBg : p.wellBg).interpolatedWith (chosen ? p.onText.contrasting() : p.onLine, down ? 0.22f : over ? 0.12f : 0.0f));
     g.fillPath (shape);
-    g.setColour (chosen ? p.onBg.darker (0.15f) : p.wellLine);
-    g.strokePath (shape, juce::PathStrokeType (1.0f));
+    g.setColour (chosen ? p.onLine : p.wellLine);
+    g.strokePath (shape, juce::PathStrokeType (line));
 }
 
 //==============================================================================

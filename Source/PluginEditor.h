@@ -26,6 +26,7 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseEnter (const juce::MouseEvent& e) override { pointer = e.getEventRelativeTo (this).position; }
     void mouseMove (const juce::MouseEvent& e) override { pointer = e.getEventRelativeTo (this).position; }
     void mouseDrag (const juce::MouseEvent& e) override { pointer = e.getEventRelativeTo (this).position; }
 
