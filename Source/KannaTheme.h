@@ -47,7 +47,8 @@ constexpr float kScales[] = { 0.75f, 1.0f, 1.25f, 1.5f, 2.0f };
 /** The saved theme, UI scale and view, shared by all open editors through juce::SharedResourcePointer.
     Sakura, 100 %, Simple unless something else was picked. Saved in %APPDATA%\Kanna\Kanna.settings
     (macOS: ~/Library/Application Support/Kanna/Kanna.settings). */
-class ThemeManager : public juce::ChangeBroadcaster
+class ThemeManager : public juce::ChangeBroadcaster,
+                     private juce::Timer
 {
 public:
     ThemeManager();
@@ -58,12 +59,16 @@ public:
     void setView (ViewId);
     ViewId getView() const noexcept { return view; }
 
+    /** Called once a second after another program held the settings file when a window opened, until it can be read. */
+    void readAgain();
+
     static ThemeId loadSaved();
     static juce::File getSettingsFile();
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
 private:
-    void save (const juce::String& key) const;
+    void timerCallback() override { readAgain(); }
+    void save (const juce::String& key);
 
     float scale = 1.0f;
     ViewId view = ViewId::Simple;

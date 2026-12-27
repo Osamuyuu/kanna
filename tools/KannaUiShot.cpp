@@ -2667,6 +2667,38 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         kannaUnlockFile (locked);
         reopen();
         check1 ("W8 ... let go: the same", view->getShownView() == ViewId::Full && currentTheme() == ThemeId::Dark && ed->getWidth() == 1470);
+
+        // the first window of a host: nothing is known from before
+        auto state = [&] { return String (themeName (currentTheme())) + ", " + String (ed->getWidth()) + " px, " + viewName (view->getShownView()); };
+        auto readAgain = [&] { SharedResourcePointer<ThemeManager>()->readAgain(); return state(); };
+        ThemeManager::setSettingsFileForTesting (settingsFile);
+        locked = kannaLockFile (settingsFile.getFullPathName().toRawUTF8());
+        reopen();
+        const auto held = state(), stillHeld = readAgain();
+        kannaUnlockFile (locked);
+        const auto letGo = readAgain();
+        check1 ("W8 the first window while the file is held: " + held + ", a second later the same; the file let go: " + letGo,
+                held == "Sakura, 1176 px, Simple" && stillHeld == held && letGo == "Dark, 1470 px, Full");
+
+        // ... and something chosen in it before the file could be read: nothing of what the file holds is lost
+        ThemeManager::setSettingsFileForTesting (settingsFile);
+        locked = kannaLockFile (settingsFile.getFullPathName().toRawUTF8());
+        reopen();
+        kannaUnlockFile (locked);
+        view->settingsMenuChosen (13);
+        const auto chosen = savedValue ("theme") + ", " + savedValue ("scale") + ", " + savedValue ("view");
+        const auto then = readAgain();
+        check1 ("W8 ... 150 % chosen before the file was read again: saved " + chosen + ", then " + then, chosen == "Dark, 1.5, Full" && then == "Dark, 1764 px, Full");
+        ThemeManager::setSettingsFileForTesting (settingsFile);
+        locked = kannaLockFile (settingsFile.getFullPathName().toRawUTF8());
+        reopen();
+        view->settingsMenuChosen (10);
+        const auto kept = state();
+        kannaUnlockFile (locked);
+        const auto later1 = readAgain();
+        check1 ("W8 ... 75 % chosen while it is still held: " + kept + ", later " + later1 + "; in the file " + savedValue ("theme") + ", " + savedValue ("scale")
+                    + ", " + savedValue ("view"),
+                kept == "Sakura, 882 px, Simple" && later1 == kept && savedValue ("theme") == "Dark" && savedValue ("scale") == "1.5" && savedValue ("view") == "Full");
        #endif
         view->settingsMenuChosen (1);
         view->settingsMenuChosen (11);

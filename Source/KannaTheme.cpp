@@ -1,6 +1,7 @@
 #include "KannaTheme.h"
 
 #include <atomic>
+#include <optional>
 
 namespace kanna
 {
@@ -167,11 +168,6 @@ juce::File ThemeManager::getSettingsFile()
     return settingsOptions().getDefaultFile();
 }
 
-void ThemeManager::setSettingsFileForTesting (const juce::File& f)
-{
-    settingsFileOverride() = f;
-}
-
 namespace
 {
     struct Settings
@@ -180,17 +176,20 @@ namespace
         float scale = 1.0f;
         ViewId view = ViewId::Simple;
     };
-    Settings lastKnown;         // what the windows of this process had last
+    std::optional<Settings> lastKnown;      // what the windows of this process had last
 
-    /** What the settings file says, from one read of it; whatever it does not say (or says wrongly) is the default. */
-    Settings readSettings()
+    bool canBeRead (const juce::File& file) { return juce::FileInputStream (file).openedOk(); }
+
+    /** What the settings file says, from one read of it; whatever it does not say (or says wrongly) is the default.
+        Nothing at all: another program holds it for the moment. */
+    std::optional<Settings> readSettings()
     {
         const auto file = ThemeManager::getSettingsFile();
         Settings s;
         if (! file.existsAsFile())
             return s;
-        if (! juce::FileInputStream (file).openedOk())      // another program holds it for the moment: it says nothing now
-            return lastKnown;
+        if (! canBeRead (file))
+            return std::nullopt;
         juce::PropertiesFile props (file, settingsOptions());
         if (props.getValue ("theme") == themeName (ThemeId::Dark))
             s.theme = ThemeId::Dark;
@@ -203,24 +202,52 @@ namespace
     }
 }
 
-ThemeId ThemeManager::loadSaved() { return readSettings().theme; }
+void ThemeManager::setSettingsFileForTesting (const juce::File& f)
+{
+    settingsFileOverride() = f;
+    lastKnown.reset();
+}
+
+ThemeId ThemeManager::loadSaved() { return readSettings().value_or (lastKnown.value_or (Settings())).theme; }
 
 ThemeManager::ThemeManager()
 {
-    lastKnown = readSettings();
-    gTheme = (int) lastKnown.theme;
-    scale = lastKnown.scale;
-    view = lastKnown.view;
+    const auto saved = readSettings();
+    const auto s = saved.value_or (lastKnown.value_or (Settings()));
+    lastKnown = s;
+    gTheme = (int) s.theme;
+    scale = s.scale;
+    view = s.view;
+    if (! saved)
+        startTimer (1000);
 }
 
-void ThemeManager::save (const juce::String& key) const
+void ThemeManager::readAgain()
 {
-    lastKnown = { currentTheme(), scale, view };
+    const auto saved = isTimerRunning() ? readSettings() : std::nullopt;
+    if (! saved)
+        return;
+    stopTimer();
+    lastKnown = saved;
+    gTheme = (int) saved->theme;
+    scale = saved->scale;
+    view = saved->view;
+    sendSynchronousChangeMessage();
+}
+
+void ThemeManager::save (const juce::String& key)
+{
+    lastKnown = Settings { currentTheme(), scale, view };
     const auto file = getSettingsFile();
    #if JUCE_WINDOWS
     if (file.existsAsFile() && ! file.hasWriteAccess())
         return;             // read-only: JUCE would keep trying to replace it for a second, the window frozen (on a Mac it is replaced at once)
    #endif
+    if (isTimerRunning() && ! canBeRead (file))
+    {
+        stopTimer();        // nobody knows yet what it holds: it stays as it is, and the windows of this host keep the choice
+        return;
+    }
     juce::PropertiesFile props (file, settingsOptions());
     // the one that was chosen (another host may have chosen the others since); all three where the file has none or is damaged
     const bool all = ! file.existsAsFile() || ! props.isValidFile();
