@@ -301,10 +301,11 @@ New:
   gear, switches; a computer that has not chosen yet starts with Simple, also after an update from 1.2.1. Full has every
   control where it was (only the meter's name moved, from its face to the line under it). In Simple, `Full (3)` counts what
   is set there and cannot be seen.
-- Larger letters. At 100 %, as em size with the font Windows has: names in Simple 18 px, values and frequencies 20, what a control does and the hint
-  bar 15; nothing anywhere under 12.8 (11.3 before). Every text at 4.5 : 1 or more against its background in both themes
-  (measured: at least 5.6 : 1 in Sakura and 6.0 : 1 in Dark, 4.4 and 6.7 before), greyed-out buttons at 3 : 1 or more (3.4
-  and 4.3, before 2.4 and 2.8); lamps, levers, the chosen button and the frame around a value being typed stand out more.
+- Larger letters. At 100 %, as em size with the font Windows has: names in Simple 18 px, values and frequencies 20, what a
+  control does and the hint bar 15; nothing anywhere under 12.8 (11.3 before). Every text at 4.5 : 1 or more against its
+  background in both themes (measured: at least 5.6 : 1 in Sakura and 6.0 : 1 in Dark, 4.4 and 6.7 before), greyed-out
+  buttons at 3 : 1 or more (3.4 and 4.3, before 2.4 and 2.8); lamps, levers, the chosen button and the frame around a value
+  being typed stand out more.
 - Names, captions and the numbers of the scales have a line in the hint bar too.
 - No window is larger than the screen: a UI scale that does not fit opens as large as fits, and counts again on a larger
   screen.
@@ -324,8 +325,8 @@ Fixed:
   the host's field set 0, or the first position; the value stays as it is.
 - With blocks of audio more than a quarter of a second apart (16384 samples at 48 kHz) the needle and the lamps kept falling and
   rising.
-- A window opened while another program held the settings file came up in Sakura at 100 %. A choice made over a damaged
-  settings file lost the other settings.
+- A window opened while another program held the settings file came up in Sakura at 100 % and stayed so; the file is read
+  again a second later. A choice made over a damaged settings file lost the other settings.
 - A settings file whose UI scale is not a number opened the window at 75 %, or not at all (0 × 0 pixels for `nan`); it opens
   at 100 % now. On Windows a read-only settings file froze the window for a second at every choice of a theme or a scale.
 - `설치.bat` / `제거.bat`: an apostrophe in the folder's path no longer ends in "permission was not granted" without a prompt.
