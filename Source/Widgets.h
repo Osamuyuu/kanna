@@ -96,6 +96,7 @@ class ValueBox : public juce::Label
 {
 public:
     ValueBox (juce::AudioProcessorValueTreeState&, const juce::String& paramID, EditHooks&);
+    void mouseDoubleClick (const juce::MouseEvent& e) override { if (! isOtherButton (e)) juce::Label::mouseDoubleClick (e); }
     void applyThemeColours();
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
     /** The editor's tick: shows what the parameter became while a value was being typed. */

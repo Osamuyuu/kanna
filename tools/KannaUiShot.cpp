@@ -2460,7 +2460,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             {
                 MemoryBlock mb;
                 proc->getStateInformation (mb);
-                return mb.toBase64Encoding() + viewName (view->getShownView()) + String (menus) + "/" + String (gestures.begins) + "/" + String (gestures.ends);
+                return mb.toBase64Encoding() + viewName (view->getShownView()) + String (menus) + "/" + String (gestures.begins) + "/" + String (gestures.ends)
+                       + (view->high.value.isBeingEdited() ? " typing" : "");
             };
             StringArray reacted;
             // a click, a double-click and a drag with that button
@@ -2501,6 +2502,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 touch ("selector's number", button, view->mid.selector, view->mid.selector.numberCentre (2), {});
                 touch ("IN", button, view->lever, view->lever.leverCentre(), {});
                 touch ("TUBE", button, view->tubeLever, view->tubeLever.leverCentre(), {});
+                touch ("value box", button, view->high.value, centreOf (view->high.value), {});
+                view->high.value.hideEditor (true);
                 touch ("Simple", button, view->simpleButton, centreOf (view->simpleButton), {});
                 press (view->simpleButton);
                 touch ("row", button, view->mid.selector, view->mid.selector.numberCentre (1), { 60.0f, 0.0f });
@@ -2509,7 +2512,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 return reacted;
             };
             const auto byLeft = touchAll (left);
-            check ("W3 the left button: every one of these controls answers (" + byLeft.joinIntoString (", ") + ")", (float) byLeft.size(), 14.0f, 0.0f);
+            check ("W3 the left button: every one of these controls answers (" + byLeft.joinIntoString (", ") + ")", (float) byLeft.size(), 15.0f, 0.0f);
             for (int button : { ModifierKeys::rightButtonModifier, ModifierKeys::middleButtonModifier })
             {
                 const auto by = touchAll (ModifierKeys (button));
